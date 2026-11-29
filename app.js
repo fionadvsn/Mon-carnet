@@ -5,7 +5,9 @@ const TZ = 'Europe/Paris';
 const HORIZON_PROVISOIRE = '2027-01-31'; // borne de planification, PAS une date d'examen
 
 const STATUTS = ['Non commencé','À découvrir','En cours d’apprentissage','Compris mais non mémorisé','À consolider','À revoir','Maîtrisé'];
-const METHODES = ['Lecture et compréhension','Fiche','Active recall','Flashcards','Exercices','QCM','Annales','Analyse de documents','Restitution de mémoire','Révision orale','Révision rapide'];
+const METHODES = ['Lecture et compréhension','Fiche','Active recall','Flashcards','Exercices','QCM','Annales','Analyse de documents','Restitution de mémoire','Révision orale','Révision rapide','Travail à rendre'];
+const TYPES_DEVOIR = ['Compte rendu de TP','Compte rendu de TD','Rapport','Devoir maison','Exposé / présentation','Analyse d’article','Dossier / projet','Autre'];
+const STATUTS_DEVOIR = ['À faire','En cours','À relire','Rendu'];
 const EPREUVES = ['QCM','Rédaction','Analyse de documents','Exercices','Oral','Mixte'];
 const TYPES_EV = ['Cours','TD','TP','Travail salarié','Transports','Rendez-vous','Sortie entre amis','Événement familial','Sport','Temps personnel','Vacances','Repos','Sommeil','Autre'];
 const FLEX = ['Fixe','Peu flexible','Flexible'];
@@ -53,7 +55,7 @@ function defaultState(){
       weekendWindows:[{start:'10:00',end:'12:30'},{start:'14:30',end:'18:00'}],
       maxPerDay:240, restDays:[], lightDay:null, blockMax:50, breakMin:10, rhythm:'equilibre', intervals:[1,3,7,14,30],
       methods:['Active recall','Flashcards','Exercices','QCM'], rewards:true, bufferDays:3, workDayFactor:.5 },
-    subjects:[], chapters:[], notions:[], events:[], tasks:[], sessions:[], moods:{}, journal:[], bilans:{},
+    subjects:[], chapters:[], notions:[], devoirs:[], events:[], tasks:[], sessions:[], moods:{}, journal:[], bilans:{},
     adjust:{}, essentials:{}, timer:null, planInfo:null, celebrated:[], sync:{lastCloud:null}
   };
 }
@@ -63,7 +65,7 @@ function migrate(raw){
   if((raw.schema||1) > SCHEMA) throw new Error('Ces données viennent d’une version plus récente de l’application.');
   const d = defaultState();
   const s = {...d, ...raw, settings:{...d.settings, ...(raw.settings||{})}, sync:{...d.sync,...(raw.sync||{})}};
-  for(const k of ['subjects','chapters','notions','events','tasks','sessions','journal','celebrated']) if(!Array.isArray(s[k])) s[k]=[];
+  for(const k of ['subjects','chapters','notions','devoirs','events','tasks','sessions','journal','celebrated']) if(!Array.isArray(s[k])) s[k]=[];
   for(const k of ['moods','bilans','adjust','essentials']) if(!s[k]||typeof s[k]!=='object') s[k]={};
   s.schema = SCHEMA;
   return s;
@@ -201,6 +203,21 @@ const VERBE = {'Lecture et compréhension':'Comprendre','Fiche':'Faire une fiche
 
 /* Une tâche passée non faite reste comptée comme « prévue » dans les statistiques */
 const wasPlanned=t=>t.status!=='reportée'||!!t.missed;
+/* ----- travaux à rendre ----- */
+const devoirOf=(s,id)=>(s.devoirs||[]).find(x=>x.id===id);
+/* Part accomplie : la plus haute entre le pourcentage noté et les étapes cochées */
+function devoirPct(d){
+  if(d.status==='Rendu') return 100;
+  const st=d.steps||[], par=st.length?st.filter(x=>x.done).length/st.length*100:0;
+  return Math.round(clamp(Math.max(+d.progress||0,par),0,100));
+}
+/* Minutes restantes ; un travail « à relire » ne garde qu'une courte relecture */
+function devoirRemaining(d){
+  if(d.status==='Rendu') return 0;
+  const est=+d.minutes||0, r=Math.ceil(est*(1-devoirPct(d)/100)/5)*5;
+  if(d.status==='À relire') return Math.min(Math.max(r,15),30);
+  return r;
+}
 /* Génère les tâches automatiques entre from et to. Ne modifie pas s. */
 function generatePlan(s,opts={}){
   const from=opts.from||today(), hz=horizonOf(s,from);
@@ -235,6 +252,16 @@ function generatePlan(s,opts={}){
   }
   for(const u of units) u.score=priorityScore(s,u.n,from);
   const needTotal=sum(units,u=>u.rem);
+  // travaux à rendre : l'échéance la plus proche passe en premier
+  const works=(s.devoirs||[]).filter(w=>w.status!=='Rendu'&&w.due>=from&&(!only||w.subjectId===only)).map(w=>{
+    const dueMin=w.dueTime?toMin(w.dueTime):null;
+    // on vise la veille de l'échéance pour garder une marge
+    const target=addDays(w.due,-1)>=from?addDays(w.due,-1):w.due;
+    const planned=sum(kept.filter(t=>t.devoirId===w.id&&t.status==='à faire'&&t.date>=from&&t.date<=w.due),t=>t.minutes);
+    const need=devoirRemaining(w);
+    return {w,dueMin,target,need,rem:Math.max(0,need-planned),part:0};
+  }).sort((a,b)=>a.w.due.localeCompare(b.w.due)||(+b.w.importance||3)-(+a.w.importance||3));
+  const worksNeed=sum(works,x=>x.need);
 
   // rappels à venir
   const reviews=[];
@@ -260,9 +287,9 @@ function generatePlan(s,opts={}){
     available+=left;
     let slots=freeSlots(s,date,kept,date===from?startMin:0);
     const today_=[];
-    const place=(minutes,min=10)=>{
+    const place=(minutes,min=10,maxEnd=1440)=>{
       for(const sl of slots){
-        const room=sl[1]-sl[0]; if(room<Math.min(min,minutes)) continue;
+        const room=Math.min(sl[1],maxEnd)-sl[0]; if(room<Math.min(min,minutes)) continue;
         const m=Math.floor(Math.min(minutes,room)/5)*5; if(m<min && m<minutes) continue;
         const start=sl[0]; sl[0]+=m+(+s.settings.breakMin||0);
         return {start:toHM(start),minutes:m};
@@ -271,6 +298,32 @@ function generatePlan(s,opts={}){
     };
     const push=(o,slot)=>{ const t={id:uid()+out.length,date,auto:true,locked:false,status:'à faire',actual:0,start:slot.start,minutes:slot.minutes,...o}; out.push(t); today_.push(t); left-=slot.minutes; };
 
+    // 0. travaux à rendre, répartis jusqu'à la veille de l'échéance (le jour même seulement en dernier recours)
+    let workUsed=0;
+    for(const x of works){
+      const w=x.w;
+      if(x.rem<=0||date>w.due||(w.startDate&&date<w.startDate&&w.startDate<=x.target)) continue;
+      let n=0; for(let k=i;k<days.length&&days[k]<=x.target;k++) if(caps[k]>0) n++;
+      // échéance au-delà de la période régénérée : on compte aussi les jours suivants
+      for(let k=addDays(days[days.length-1],1);k<=x.target;k=addDays(k,1)) if(dayCapacity(s,k,rhythm)>0) n++;
+      const urgent=n<=2;
+      let quota=urgent?Math.ceil(x.rem/Math.max(1,n)):Math.min(x.rem,Math.max(25,Math.ceil(x.rem/n/5)*5));
+      const ceiling=urgent?caps[i]:caps[i]*.6;
+      let guardW=0;
+      while(quota>0&&x.rem>0&&left>=10&&guardW++<8){
+        const room=Math.min(left,urgent?left:Math.max(0,ceiling-workUsed));
+        let want=Math.floor(Math.min(s.settings.blockMax,Math.max(quota,15),Math.max(x.rem,10),room)/5)*5;
+        // pas de miette : le dernier petit reste est ajouté à ce bloc
+        if(x.rem-want<15&&x.rem<=Math.min(s.settings.blockMax+10,room)) want=Math.ceil(Math.max(x.rem,10)/5)*5;
+        if(want<10) break;
+        const slot=place(want,Math.min(15,want),date===w.due&&x.dueMin!=null?x.dueMin:1440);
+        if(!slot) break;
+        const step=(w.steps||[]).filter(z=>!z.done)[x.part];
+        const label=w.status==='À relire'?'Relire et rendre':step?step.text:'Avancer';
+        push({title:`${label} · ${w.title}`,subjectId:w.subjectId||'',notionId:null,devoirId:w.id,method:'Travail à rendre',priority:urgent||(+w.importance>=4)?1:2,kind:'devoir'},slot);
+        x.rem=Math.max(0,x.rem-slot.minutes); quota-=slot.minutes; workUsed+=slot.minutes; x.part++;
+      }
+    }
     // 1. rappels espacés (au plus 40 % de la journée, 70 % en mode imminent)
     let revBudget=caps[i]*(rhythm==='imminent'?.7:.4);
     const due=reviews.filter(r=>r.date===date&&!(r.n.id&&kept.some(t=>t.date===date&&t.notionId===r.n.id&&t.kind==='review'&&t.status!=='reportée'))).sort((a,b)=>priorityScore(s,b.n,date)-priorityScore(s,a.n,date));
@@ -337,7 +390,9 @@ function generatePlan(s,opts={}){
   const nWeeks=Math.max(1,days.length/7), activeDays=caps.filter(c=>c>0).length;
   const planned=sum(out,t=>t.minutes);
   const warnings=[];
-  if(!s.subjects.length) warnings.push('Ajoute au moins une matière puis des notions pour générer un planning.');
+  if(!s.subjects.length&&!works.length) warnings.push('Ajoute au moins une matière puis des notions pour générer un planning.');
+  for(const x of works) if(x.rem>0&&x.w.due<=to) warnings.push(`Travail à rendre « ${x.w.title} » (${fmtShort(x.w.due)}) : ${dur(x.rem)} ne trouvent pas de place avant l’échéance. Libère un créneau, ajuste la durée ou vois si un délai est possible.`);
+  for(const w of (s.devoirs||[])) if(w.status!=='Rendu'&&w.due<from&&w.due<today()&&(!only||w.subjectId===only)) warnings.push(`Travail à rendre « ${w.title} » : la date du ${fmtShort(w.due)} est passée. Marque-le comme rendu ou mets la nouvelle date.`);
   if(missing>0) warnings.push(`Le temps disponible ne suffit pas : environ ${dur(missing)} d’apprentissage ne sont pas placées. Elles correspondent aux notions les moins prioritaires. Tes journées n’ont pas été surchargées.`);
   if(reviewsMissed) warnings.push(`${reviewsMissed} rappel(s) espacé(s) n’ont pas trouvé de place.`);
   for(const b of bySub){
@@ -346,7 +401,7 @@ function generatePlan(s,opts={}){
   }
   const undated=s.subjects.filter(x=>!x.examDate);
   if(undated.length) warnings.push(`Date d’examen non renseignée : ${undated.map(x=>x.name).join(', ')}.`);
-  const info={at:new Date().toISOString(),from,to,horizon:hz,rhythm,need:needTotal,available,planned,missing,
+  const info={at:new Date().toISOString(),from,to,horizon:hz,rhythm,need:needTotal,worksNeed,available,planned,missing,
     perWeek:Math.round(planned/nWeeks),perDay:activeDays?Math.round(planned/activeDays):0,
     bySub,warnings,priorities:unplaced.slice(0,12).map(u=>({title:u.title,sub:u.sub.name,min:u.rem})),
     keepFirst:units.filter(u=>u.total>0).sort((a,b)=>b.score-a.score).slice(0,8).map(u=>({title:u.title,sub:u.sub.name,min:u.total}))};
@@ -359,9 +414,11 @@ function findSlot(s,task,fromDate,minNow){
   for(let i=0;i<60;i++){
     const d=addDays(fromDate,i);
     if(exam&&d>=exam&&exam>fromDate) break;
+    const work=devoirOf(s,task.devoirId);
+    if(work&&d>work.due&&work.due>=fromDate) break;
     const cap=dayCapacity(s,d), used=sum(others.filter(t=>t.date===d&&t.status!=='reportée'),t=>t.minutes);
     if(cap-used < +task.minutes) continue;
-    const sl=freeSlots(s,d,others,(i===0&&d===today())?(minNow??nowMin()+10):0).find(([a,b])=>b-a>=+task.minutes);
+    const sl=freeSlots(s,d,others,(i===0&&d===today())?(minNow??nowMin()+10):0).find(([a,b])=>b-a>=+task.minutes&&!(work&&d===work.due&&work.dueTime&&a+ +task.minutes>toMin(work.dueTime)));
     if(sl) return {date:d,start:toHM(sl[0])};
   }
   return null;
@@ -417,6 +474,10 @@ function parseMessage(s,text,ref=today()){
       if(date) out.push({kind:'exam',date,subjectId:sub?.id||'',source:sentence}); else out.push({kind:'unknown',source:sentence,why:'Je n’ai pas trouvé la nouvelle date.'});
       continue;
     }
+    if(/\ba rendre\b|\brendre\b|compte[- ]?rendu|\bdevoirs?\b|\bdm\b|\brapport\b/.test(t)&&!/fatiguee?|epuisee?|pas compris/.test(t)){
+      const type=/compte[- ]?rendu/.test(t)?(/\btd\b/.test(t)?'Compte rendu de TD':'Compte rendu de TP'):/devoir|\bdm\b/.test(t)?'Devoir maison':/rapport/.test(t)?'Rapport':/expose|presentation/.test(t)?'Exposé / présentation':/article/.test(t)?'Analyse d’article':/dossier|projet/.test(t)?'Dossier / projet':'Autre';
+      out.push({kind:'devoir',type,title:type+(sub?' · '+sub.name:''),date:date||'',time:times?(times.start||''):'',subjectId:sub?.id||'',source:sentence}); continue;
+    }
     if(/fatiguee?|epuisee?|creve|pas d energie|pas la force/.test(t)){ out.push({kind:'light',date:date||ref,factor:.5,source:sentence}); continue; }
     if(/pas compris|rien compris|comprends pas|du mal (avec|sur|a comprendre)/.test(t)){
       const c=[...s.notions.map(n=>({id:n.id,type:'notion',title:n.title,v:matchScore(sentence,n.title)})),
@@ -442,9 +503,9 @@ function parseMessage(s,text,ref=today()){
 /* ===== EXPORTS : CSV, ICS, PDF, HTML imprimable ===== */
 const csvCell = v => { let x=String(v??''); if(/^[=+\-@]/.test(x)) x="'"+x; return /[";\n]/.test(x)?`"${x.replace(/"/g,'""')}"`:x; };
 function statsCSV(s,list=s.sessions){
-  const rows=[['Date','Matière','Notion','Méthode','Minutes travaillées','Avancement ajouté (%)','Concentration /10','Compréhension /5','À revoir','Accompli','Difficultés']];
+  const rows=[['Date','Matière','Notion ou travail','Méthode','Minutes travaillées','Avancement ajouté (%)','Concentration /10','Compréhension /5','À revoir','Accompli','Difficultés']];
   for(const x of [...list].sort((a,b)=>a.date.localeCompare(b.date)))
-    rows.push([x.date.split('-').reverse().join('/'),subjectOf(s,x.subjectId)?.name||'',notionOf(s,x.notionId)?.title||'',x.method||'',x.minutes,x.progress||'',x.concentration||'',x.understanding||'',x.needReview?'oui':'non',x.done||'',x.difficulties||'']);
+    rows.push([x.date.split('-').reverse().join('/'),subjectOf(s,x.subjectId)?.name||'',notionOf(s,x.notionId)?.title||devoirOf(s,x.devoirId)?.title||'',x.method||'',x.minutes,x.progress||'',x.concentration||'',x.understanding||'',x.needReview?'oui':'non',x.done||'',x.difficulties||'']);
   return '\ufeff'+rows.map(r=>r.map(csvCell).join(';')).join('\r\n');
 }
 const icsEsc = t => String(t||'').replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\r?\n/g,'\\n');
@@ -470,16 +531,19 @@ function buildICS(s,{includeExams=true}={}){
   }
   if(includeExams) for(const x of s.subjects.filter(x=>x.examDate))
     L.push('BEGIN:VEVENT',`UID:exam-${x.id}@mystudydiary`,`DTSTAMP:${stamp}`,`SUMMARY:${icsEsc('Examen · '+x.name)}`,`DTSTART;VALUE=DATE:${day(x.examDate)}`,`DTEND;VALUE=DATE:${day(addDays(x.examDate,1))}`,'END:VEVENT');
+  for(const w of (s.devoirs||[]).filter(w=>w.status!=='Rendu'&&w.due))
+    L.push('BEGIN:VEVENT',`UID:devoir-${w.id}@mystudydiary`,`DTSTAMP:${stamp}`,`SUMMARY:${icsEsc('À rendre · '+w.title+(w.dueTime?' (avant '+w.dueTime+')':''))}`,`DTSTART;VALUE=DATE:${day(w.due)}`,`DTEND;VALUE=DATE:${day(addDays(w.due,1))}`,'END:VEVENT');
   L.push('END:VCALENDAR');
   return L.map(icsFold).join('\r\n')+'\r\n';
 }
 function planLines(s,from,to){
   const lines=[{t:`${s.settings.appName} · Planning du ${fmtDate(from,{day:'numeric',month:'long',year:'numeric'})} au ${fmtDate(to,{day:'numeric',month:'long',year:'numeric'})}`,b:true,sz:13},{t:''}];
   for(let d=from;d<=to;d=addDays(d,1)){
-    const ev=eventsOn(s,d), tk=s.tasks.filter(t=>t.date===d&&t.status!=='reportée'), ex=s.subjects.filter(x=>x.examDate===d);
-    if(!ev.length&&!tk.length&&!ex.length) continue;
+    const ev=eventsOn(s,d), tk=s.tasks.filter(t=>t.date===d&&t.status!=='reportée'), ex=s.subjects.filter(x=>x.examDate===d), dv=(s.devoirs||[]).filter(w=>w.due===d);
+    if(!ev.length&&!tk.length&&!ex.length&&!dv.length) continue;
     lines.push({t:fmtDate(d,{weekday:'long',day:'numeric',month:'long',year:'numeric'}).replace(/^./,c=>c.toUpperCase()),b:true,sz:11});
     for(const x of ex) lines.push({t:`   EXAMEN : ${x.name}`,b:true});
+    for(const w of dv) lines.push({t:`   ${w.status==='Rendu'?'RENDU':'À RENDRE'}${w.dueTime?' avant '+w.dueTime:''} : ${w.title}`,b:true});
     const items=[...ev.map(e=>({k:e.s,t:`   ${e.allDay?'Journée':toHM(e.s)+' - '+toHM(e.e%1440)}   ${e.title||e.type} (${e.type})`})),
       ...tk.map(t=>({k:t.start?toMin(t.start):1500,t:`   [${t.status==='faite'?'x':' '}] ${t.start||'     '}  ${dur(t.minutes)} · ${subjectOf(s,t.subjectId)?.name||'Personnel'} · ${t.title}`}))].sort((a,b)=>a.k-b.k);
     lines.push(...items,{t:''});
@@ -563,7 +627,7 @@ async function snapshot(reason){
   try{
     const list=(await Store.get('snapshots'))||[];
     if(reason==='quotidienne'&&list.some(x=>x.day===today()&&x.reason===reason)) return;
-    if(!S.subjects.length&&!S.events.length&&!S.tasks.length&&!S.journal.length&&!Object.keys(S.moods).length) return;
+    if(!S.subjects.length&&!S.events.length&&!S.tasks.length&&!S.devoirs.length&&!S.journal.length&&!Object.keys(S.moods).length) return;
     list.push({day:today(),at:new Date().toISOString(),reason,data:JSON.stringify(S)});
     await Store.set('snapshots',list.slice(-10));
   }catch(_){}
@@ -584,6 +648,7 @@ const ICON={
   bow:'<svg viewBox="0 0 64 48" aria-hidden="true"><path d="M30 20C20 4 3 4 5 17s16 12 25 6zM34 20C44 4 61 4 59 17s-16 12-25 6z" fill="#F8C8DC" stroke="#D97A9B" stroke-width="2.5" stroke-linejoin="round"/><path d="M29 25L19 45l8-3 4 5 4-21M35 25l10 20-8-3-4 5-3-21" fill="#E8A5B5" stroke="#D97A9B" stroke-width="2" stroke-linejoin="round"/><rect x="26" y="16" width="12" height="12" rx="5" fill="#D97A9B"/></svg>',
   flower:'<svg viewBox="0 0 40 40" aria-hidden="true"><g fill="#F8C8DC" stroke="#D97A9B" stroke-width="1.2">'+[0,72,144,216,288].map(a=>`<ellipse cx="20" cy="10" rx="6.5" ry="9" transform="rotate(${a} 20 20)"/>`).join('')+'</g><circle cx="20" cy="20" r="5" fill="#F6D98B"/></svg>',
   home:'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10', cal:'M4 6h16v14H4zM4 10h16M8 3v5M16 3v5', book:'M4 5c3-2 6-1 8 1 2-2 5-3 8-1v13c-3-2-6-1-8 1-2-2-5-3-8-1zM12 6v13',
+  file:'M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h5',
   leaf:'M5 19C4 9 11 4 20 4c1 9-5 16-15 15zM5 19l9-9', list:'M9 6h11M9 12h11M9 18h11M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2', clock:'M12 7v6l4 2M12 3a9 9 0 100 18 9 9 0 000-18z',
   heart:'M12 20S3 14 3 8.500a4.500 4.500 0 019-1 4.500 4.500 0 019 1C21 14 12 20 12 20z', pen:'M4 20l1-5L16 4l4 4L9 19zM14 6l4 4', moon:'M20 14A8 8 0 1110 4a7 7 0 0010 10z',
   chart:'M4 20V4M4 20h16M8 16v-5M12 16V7M16 16v-8', spark:'M12 3l2.500 6.500L21 12l-6.500 2.500L12 21l-2.500-6.500L3 12l6.500-2.500z', star:'M12 3l2.7 5.8 6.3.8-4.6 4.3 1.2 6.2L12 17l-5.6 3.100 1.2-6.2L3 9.600l6.3-.8z',
@@ -706,7 +771,7 @@ function progressOf(subjectId){
 }
 const futureExams=()=>S.subjects.filter(x=>x.examDate&&x.examDate>=today()).sort((a,b)=>a.examDate.localeCompare(b.examDate));
 const toReview=(k=6)=>S.notions.filter(n=>(n.nextReview&&n.nextReview<=today()&&n.status!=='Non commencé')||n.status==='À revoir').sort((a,b)=>priorityScore(S,b,today())-priorityScore(S,a,today())).slice(0,k);
-const overdue=()=>S.tasks.filter(t=>t.date<today()&&(t.status==='à faire'||(t.status==='reportée'&&!t.auto&&!t.movedTo))&&!t.dismissed&&diffDays(t.date,today())<=14);
+const overdue=()=>S.tasks.filter(t=>t.date<today()&&(t.status==='à faire'||(t.status==='reportée'&&!t.auto&&!t.movedTo))&&!t.dismissed&&devoirOf(S,t.devoirId)?.status!=='Rendu'&&diffDays(t.date,today())<=14);
 
 function taskRow(t){
   const done=t.status==='faite';
@@ -727,15 +792,16 @@ function essentialsBlock(d){
 function viewAccueil(){
   const d=today(), exams=futureExams(), tk=tasksOn(d), planned=sum(tk,t=>t.minutes), real=minutesOn(d), left=Math.min(sum(tk.filter(t=>t.status!=='faite'),t=>Math.max(0,t.minutes-(t.actual||0))),Math.max(0,planned-real));
   const mood=S.moods[d], msg=MESSAGES[Math.abs(diffDays('2026-01-01',d))%MESSAGES.length], gp=progressOf(), od=overdue(), rv=toReview();
-  const evs=[]; for(let i=0;i<21&&evs.length<6;i++){ const x=addDays(d,i); for(const e of eventsOn(S,x)) if(!e.suite&&e.type!=='Sommeil'&&(i>0||e.e>nowMin())&&evs.length<6) evs.push({d:x,t:e.title||e.type,h:e.allDay?'journée':toHM(e.s)}); for(const s of S.subjects) if(s.examDate===x&&evs.length<6) evs.push({d:x,t:'Examen · '+s.name,h:''}); }
+  const evs=[]; for(let i=0;i<21&&evs.length<6;i++){ const x=addDays(d,i); for(const e of eventsOn(S,x)) if(!e.suite&&e.type!=='Sommeil'&&(i>0||e.e>nowMin())&&evs.length<6) evs.push({d:x,t:e.title||e.type,h:e.allDay?'journée':toHM(e.s)}); for(const s of S.subjects) if(s.examDate===x&&evs.length<6) evs.push({d:x,t:'Examen · '+s.name,h:''}); for(const w of S.devoirs) if(w.due===x&&w.status!=='Rendu'&&evs.length<6) evs.push({d:x,t:'À rendre · '+w.title,h:w.dueTime||''}); }
   const count=exams.length?`<div class="count"><b>${diffDays(d,exams[0].examDate)}</b><span>jour(s) avant ${esc(exams[0].name)}</span></div>${exams.length>1?`<p class="muted">Dernier examen renseigné dans ${diffDays(d,exams[exams.length-1].examDate)} jours.</p>`:''}`:`<p>Aucune date d’examen renseignée.</p>${btn('Gérer mes matières','go','sm','data-v="matieres"')}`;
   return `<div class="hero"><div class="hero-bow">${ICON.bow}</div><p class="date">${fmtDate(d,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</p><h1>Bonjour${S.settings.prenom?' '+esc(S.settings.prenom):''} <span aria-hidden="true">♡</span></h1><p class="quote">${msg}</p></div>
-  <div class="quick">${[['chrono','clock','Chrono'],['todo','list','To-do'],['planning','cal','Agenda'],['notions','leaf','Notions'],['humeur','heart','Humeur'],['assistant','spark','Assistant'],['bilan','moon','Bilan'],['stats','chart','Stats']].map(([v,i,l])=>`<button type="button" data-act="go" data-v="${v}">${svg(i)}<span>${l}</span></button>`).join('')}</div>
+  <div class="quick">${[['chrono','clock','Chrono'],['todo','list','To-do'],['planning','cal','Agenda'],['notions','leaf','Notions'],['humeur','heart','Humeur'],['assistant','spark','Assistant'],['bilan','moon','Bilan'],['stats','chart','Stats'],['devoirs','file','Rendus'],['journal','pen','Journal']].map(([v,i,l])=>`<button type="button" data-act="go" data-v="${v}">${svg(i)}<span>${l}</span></button>`).join('')}</div>
   <div class="grid-cards">
   ${card('Temps du jour',`<div class="kpis"><div><b>${dur(planned)}</b><span>prévues</span></div><div><b>${dur(real)}</b><span>effectuées</span></div><div><b>${dur(left)}</b><span>restant au planning</span></div></div>${bar(planned?real/planned*100:0)}`)}
   ${card('Mes examens',count+(exams.length?`<ul class="plain">${exams.slice(0,4).map(x=>`<li>${dot(x.color)}<span class="grow">${esc(x.name)}</span><b>${fmtShort(x.examDate)}</b></li>`).join('')}</ul>`:''),{cls:'lilac'})}
   ${card('Objectifs essentiels du jour',essentialsBlock(d),{cls:'blush'})}
   ${card('Ma to-do d’aujourd’hui',(od.length?`<p class="note">${od.length} tâche(s) des derniers jours attendent un nouveau créneau. ${btn('Les voir','go','sm','data-v="todo"')}</p>`:'')+taskList(tk,S.planInfo?'Rien de prévu aujourd’hui. Le repos compte aussi.':'Ta to-do se remplira dès que ton planning sera généré.'),{cls:'wide',action:btn('+ Tâche','addTask','sm',`data-d="${d}"`)})}
+  ${homeDevoirs()}
   ${card('Mon humeur',mood?`<p class="big-emo">${(mood.emotions||[]).map(e=>(EMOTIONS.find(x=>x[0]===e)||[])[1]).join(' ')||'🌸'}</p><p>Humeur : <b>${mood.humeur??'–'}/10</b> · Énergie : <b>${mood.energie??'–'}/10</b></p>${btn('Modifier','go','sm ghost','data-v="humeur"')}`:`<p>Humeur et énergie non renseignées aujourd’hui.</p>${btn('Comment je me sens','go','sm','data-v="humeur"')}`,{cls:'sage'})}
   ${card('Prochains événements',evs.length?`<ul class="plain">${evs.map(e=>`<li><b class="when">${fmtShort(e.d)}</b><span class="grow">${esc(e.t)}</span><small>${e.h}</small></li>`).join('')}</ul>`:'<p class="muted">Aucun événement à venir.</p>',{action:btn('+ Événement','addEvent','sm')})}
   ${card('Ma progression',gp==null?'<p class="muted">Ajoute des notions pour suivre ta progression.</p>':`<p class="pct"><b>${Math.round(gp)} %</b> au global</p>${bar(gp)}<ul class="progress-list">${S.subjects.map(x=>{const p=progressOf(x.id);return `<li><span>${esc(x.name)}</span><small>${p==null?'aucune notion':Math.round(p)+' %'}</small>${bar(p||0,x.color)}</li>`}).join('')}</ul><small class="muted">Estimation basée sur le statut de tes notions, pondérée par leur durée.</small>`)}
@@ -752,13 +818,14 @@ function addProgress(n,pct,date){
 }
 /* Reporter le résultat d'une tâche sur sa notion (une seule fois, réversible) */
 function applyTask(s,t){
+  if(t.devoirId){ const w=devoirOf(s,t.devoirId); if(w&&!t.devAdded&&w.status!=='Rendu') t.devAdded=addWork(w,(+w.minutes?(+t.minutes/w.minutes)*100:0)); return; }
   const n=notionOf(s,t.notionId); if(!n||t.applied) return;
   t.applied=JSON.stringify(n);
   const d=t.date>today()?today():t.date;
   if(t.kind==='review'||!LEARN.includes(n.status)) applyReview(s,n,{date:d});
   else { const rem=remainingMin(n); addProgress(n,rem?(+t.minutes/rem)*(100-(n.progress||0)):100,d); if(LEARN.includes(n.status)&&remainingMin(n)<10) finishLearning(n,d); }
 }
-function revertTask(s,t){ if(t.applied){ const i=s.notions.findIndex(n=>n.id===t.notionId); if(i>=0) s.notions[i]=JSON.parse(t.applied); delete t.applied; } if(t.chapterId){ const c=s.chapters.find(c=>c.id===t.chapterId); if(c) c.done=false; } }
+function revertTask(s,t){ if(t.devAdded){ const w=devoirOf(s,t.devoirId); if(w) w.progress=clamp((w.progress||0)-t.devAdded,0,100); delete t.devAdded; } if(t.applied){ const i=s.notions.findIndex(n=>n.id===t.notionId); if(i>=0) s.notions[i]=JSON.parse(t.applied); delete t.applied; } if(t.chapterId){ const c=s.chapters.find(c=>c.id===t.chapterId); if(c) c.done=false; } }
 ACT.toggleTask=el=>{
   const t=S.tasks.find(x=>x.id===el.dataset.id); if(!t) return;
   const done=t.status==='faite';
@@ -803,7 +870,7 @@ ACT.delTask=el=>{ closeModal(); commit('Tâche supprimée',s=>s.tasks=s.tasks.fi
 function moveTask(s,id,pos){
   const t=s.tasks.find(x=>x.id===id); if(!t) return;
   // une tâche passée reste dans l'historique ; on en crée une copie reprogrammée
-  if(t.date<today()){ t.status='reportée'; t.movedTo=pos.date; s.tasks.push({...t,id:uid(),date:pos.date,start:pos.start,status:'à faire',actual:0,locked:true,movedTo:undefined,applied:undefined}); }
+  if(t.date<today()){ t.status='reportée'; t.movedTo=pos.date; s.tasks.push({...t,id:uid(),date:pos.date,start:pos.start,status:'à faire',actual:0,locked:true,movedTo:undefined,applied:undefined,devAdded:undefined}); }
   else Object.assign(t,{date:pos.date,start:pos.start,status:'à faire',locked:true});
 }
 ACT.reschedule=el=>{
@@ -847,15 +914,16 @@ const subjectFields=()=>[
 function subjectModal(x){
   const isNew=!x;
   formModal(isNew?'Nouvelle matière':'Modifier la matière',subjectFields(),x||{color:COLORS[S.subjects.length%COLORS.length]},data=>{
+    const oldDate=x?.examDate;
     closeModal(); commit(isNew?'Matière ajoutée':'Matière mise à jour',s=>{ if(isNew) s.subjects.push({id:uid(),...data}); else Object.assign(subjectOf(s,x.id),data); });
-    if(S.planInfo&&!isNew&&data.examDate!==x.examDate) proposeReplan('La date d’examen a changé.');
+    if(S.planInfo&&!isNew&&data.examDate!==oldDate) proposeReplan('La date d’examen a changé.');
     return false;
   });
 }
 ACT.addSubject=()=>subjectModal(null);
 ACT.editSubject=el=>subjectModal(subjectOf(S,el.dataset.id));
 ACT.moveSubject=el=>commit('Ordre modifié',s=>{const i=s.subjects.findIndex(x=>x.id===el.dataset.id),j=i+ +el.dataset.n; if(j>=0&&j<s.subjects.length)[s.subjects[i],s.subjects[j]]=[s.subjects[j],s.subjects[i]];},{quiet:true});
-ACT.delSubject=el=>{ const x=subjectOf(S,el.dataset.id); confirmBox('Supprimer la matière',`« ${x.name} », ses chapitres, ses notions et ses tâches à venir seront supprimés. Ton historique de sessions et de tâches passées est conservé. Tu pourras annuler.`,'Supprimer',()=>commit('Matière supprimée',s=>{ const ids=new Set(s.notions.filter(n=>n.subjectId===x.id).map(n=>n.id)); s.subjects=s.subjects.filter(y=>y.id!==x.id); s.chapters=s.chapters.filter(c=>c.subjectId!==x.id); s.notions=s.notions.filter(n=>!ids.has(n.id)); s.tasks=s.tasks.filter(t=>t.subjectId!==x.id||t.date<today()||t.status==='faite'); })); };
+ACT.delSubject=el=>{ const x=subjectOf(S,el.dataset.id); confirmBox('Supprimer la matière',`« ${x.name} », ses chapitres, ses notions et ses tâches à venir seront supprimés. Tes travaux à rendre sont conservés, sans matière. Ton historique de sessions et de tâches passées est conservé. Tu pourras annuler.`,'Supprimer',()=>commit('Matière supprimée',s=>{ const ids=new Set(s.notions.filter(n=>n.subjectId===x.id).map(n=>n.id)); s.subjects=s.subjects.filter(y=>y.id!==x.id); s.chapters=s.chapters.filter(c=>c.subjectId!==x.id); s.notions=s.notions.filter(n=>!ids.has(n.id)); for(const w of s.devoirs) if(w.subjectId===x.id) w.subjectId=''; s.tasks=s.tasks.filter(t=>t.subjectId!==x.id||t.date<today()||t.status==='faite'); })); };
 function chapterModal(c){
   const isNew=!c.id;
   formModal(isNew?(c.parentId?'Nouveau sous-chapitre':'Nouveau chapitre'):'Modifier le chapitre',[{n:'title',l:'Titre',req:true},{n:'minutes',l:'Temps nécessaire (min)',t:'number',min:0,max:6000,help:'Utilisé par le planning tant que ce chapitre ne contient aucune notion.'},{n:'done',l:'Chapitre déjà travaillé (ne plus planifier)',t:'check'}],c,data=>{
@@ -954,7 +1022,7 @@ function previewPlan(opts,reason=''){
 function proposeReplan(reason){ if(S.planInfo) previewPlan({},reason+' Voici la redistribution proposée.'); }
 
 ACT.generate=()=>{
-  if(!S.subjects.length) return toast('Ajoute d’abord une matière et des notions.');
+  if(!S.subjects.length&&!S.devoirs.length) return toast('Ajoute d’abord une matière ou un travail à rendre.');
   const d=today();
   formModal('Générer mon planning',[
     {n:'rhythm',l:'Rythme',t:'select',o:Object.entries(RYTHMES).map(([k,v])=>[k,v.label])},
@@ -971,7 +1039,7 @@ function planSummary(){
   const p=S.planInfo;
   if(!p) return card('Générateur de planning',`<p>Il répartit tes notions entre aujourd’hui et ton dernier examen, autour de tes événements, avec des pauses et une marge de sécurité.</p>${btn('Générer mon planning','generate','primary')}`,{cls:'blush'});
   const rows=p.bySub.map(b=>`<tr><td>${esc(b.name)}</td><td>${dur(b.need)}</td><td>${dur(b.planned)}</td><td>${p.planned?Math.round(b.planned/p.planned*100):0} %</td><td>${b.missing?`<span class="tag p1">${dur(b.missing)} non placées</span>`:b.empty?'à détailler':'✓'}</td></tr>`).join('');
-  return card('Synthèse du planning',`<div class="kpis"><div><b>${dur(p.need)}</b><span>d’apprentissage nécessaire</span></div><div><b>${dur(p.available)}</b><span>de révision disponible</span></div><div><b>${dur(p.perWeek)}</b><span>par semaine en moyenne</span></div><div><b>${dur(p.perDay)}</b><span>par jour travaillé</span></div></div>
+  return card('Synthèse du planning',`<div class="kpis"><div><b>${dur(p.need)}</b><span>d’apprentissage nécessaire</span></div>${p.worksNeed?`<div><b>${dur(p.worksNeed)}</b><span>pour les travaux à rendre</span></div>`:''}<div><b>${dur(p.available)}</b><span>de révision disponible</span></div><div><b>${dur(p.perWeek)}</b><span>par semaine en moyenne</span></div><div><b>${dur(p.perDay)}</b><span>par jour travaillé</span></div></div>
   <p class="muted">Du ${fmtShort(p.from)} au ${fmtDate(p.to,{day:'numeric',month:'long',year:'numeric'})} · ${RYTHMES[p.rhythm].label}. ${p.horizon.provisoire?'<b>Horizon provisoire (fin janvier 2027 ou dernier examen connu s’il est plus tardif) : toutes les dates d’examen ne sont pas renseignées.</b>':''} Les ${dur(p.planned)} placées incluent les rappels et entraînements. Chiffres calculés le ${new Date(p.at).toLocaleDateString('fr-FR',{timeZone:TZ})}.</p>
   ${p.warnings.length?`<div class="note"><b>Points d’attention</b><ul>${p.warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></div>`:'<p class="ok">✓ Toutes les notions saisies trouvent leur place.</p>'}
   <div class="scroll"><table><thead><tr><th>Matière</th><th>Besoin</th><th>Placé</th><th>Part</th><th>État</th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -983,7 +1051,8 @@ function dayItems(d){
    ...tasksOn(d).map(t=>({k:t.start?toMin(t.start):1500,html:`<li class="slot tk ${t.status==='faite'?'done':''}" style="--c:${esc(subColor(t.subjectId))}"><span class="h">${t.start?`${t.start}<br>${toHM(toMin(t.start)+ +t.minutes)}`:'libre'}</span><button type="button" data-act="editTask" data-id="${t.id}"><b>${t.status==='faite'?'♥ ':''}${esc(t.title)}</b><small>${esc(subName(t.subjectId))} · ${dur(t.minutes)}</small></button></li>`}))].sort((a,b)=>a.k-b.k);
 }
 const examsOn=d=>S.subjects.filter(x=>x.examDate===d);
-const examBadges=d=>examsOn(d).map(x=>`<p class="exam">★ Examen : ${esc(x.name)}</p>`).join('');
+const dueOn=d=>S.devoirs.filter(w=>w.due===d);
+const examBadges=d=>examsOn(d).map(x=>`<p class="exam">★ Examen : ${esc(x.name)}</p>`).join('')+dueOn(d).map(w=>`<button type="button" class="due ${w.status==='Rendu'?'sent':''}" data-act="editDevoir" data-id="${w.id}">${w.status==='Rendu'?'✓ Rendu':'📎 À rendre'}${w.dueTime&&w.status!=='Rendu'?' avant '+w.dueTime:''} : ${esc(w.title)}</button>`).join('');
 function viewDayBlock(d){
   const items=dayItems(d), conf=conflictsOf(S,tasksOn(d),d<today()?'9999':d);
   return `${examBadges(d)}${conf.length?`<p class="note">${conf.length} tâche(s) chevauchent un événement. ${btn('Redistribuer','replanConflicts','sm')}</p>`:''}${items.length?`<ul class="timeline">${items.map(i=>i.html).join('')}</ul>`:empty('Journée libre.')}`;
@@ -994,9 +1063,9 @@ function viewPlanning(){
   let body='', label='';
   if(v==='jour'){ label=fmtDate(d,{weekday:'long',day:'numeric',month:'long',year:'numeric'}); body=card('',viewDayBlock(d)+`<p class="muted">Capacité de révision visée ce jour : ${dur(dayCapacity(S,d))} · prévu : ${dur(sum(tasksOn(d),t=>t.minutes))}${S.adjust[d]?' · journée allégée':''}</p><div class="row">${btn('+ Tâche','addTask','sm',`data-d="${d}"`)}${btn('+ Événement','addEvent','sm',`data-d="${d}"`)}${S.adjust[d]?btn('Retirer l’allègement','unlight','sm ghost',`data-d="${d}"`):''}</div>`); }
   if(v==='semaine'){ const w=weekStart(d); label=`Semaine du ${fmtDate(w,{day:'numeric',month:'long'})}`; body=`<div class="week">${Array.from({length:7},(_,i)=>{const x=addDays(w,i), it=dayItems(x);return `<section class="card day ${x===today()?'today':''}"><button type="button" class="day-h" data-act="openDay" data-d="${x}">${fmtDate(x,{weekday:'short',day:'numeric'})}<small>${dur(sum(tasksOn(x),t=>t.minutes))}</small></button>${examBadges(x)}${it.length?`<ul class="timeline mini">${it.map(i=>i.html).join('')}</ul>`:'<p class="muted">Libre</p>'}</section>`}).join('')}</div>`; }
-  if(v==='mois'){ const first=d.slice(0,8)+'01', start=weekStart(first); label=fmtDate(first,{month:'long',year:'numeric'}); body=card('',`<div class="month">${['lun','mar','mer','jeu','ven','sam','dim'].map(x=>`<b>${x}</b>`).join('')}${Array.from({length:42},(_,i)=>{const x=addDays(start,i), ev=eventsOn(S,x).filter(e=>e.type!=='Sommeil'&&!e.suite), m=sum(tasksOn(x),t=>t.minutes), ex=examsOn(x);return `<button type="button" data-act="openDay" data-d="${x}" class="${x.slice(0,7)!==first.slice(0,7)?'out':''} ${x===today()?'today':''} ${ex.length?'has-exam':''}" aria-label="${fmtDate(x)} : ${ev.length} événement(s), ${dur(m)} de révision${ex.length?', examen':''}"><span>${+x.slice(8)}</span>${ex.length?'<em>★</em>':''}<i>${ev.slice(0,3).map(()=>'<u></u>').join('')}</i>${m?`<small>${(m/60).toFixed(1).replace('.',',')} h</small>`:''}</button>`}).join('')}</div>${legend([['Événements','#B79AD6'],['Examen ★','#D97A9B']])}`); }
+  if(v==='mois'){ const first=d.slice(0,8)+'01', start=weekStart(first); label=fmtDate(first,{month:'long',year:'numeric'}); body=card('',`<div class="month">${['lun','mar','mer','jeu','ven','sam','dim'].map(x=>`<b>${x}</b>`).join('')}${Array.from({length:42},(_,i)=>{const x=addDays(start,i), ev=eventsOn(S,x).filter(e=>e.type!=='Sommeil'&&!e.suite), m=sum(tasksOn(x),t=>t.minutes), ex=examsOn(x), dv=dueOn(x).filter(w=>w.status!=='Rendu');return `<button type="button" data-act="openDay" data-d="${x}" class="${x.slice(0,7)!==first.slice(0,7)?'out':''} ${x===today()?'today':''} ${ex.length?'has-exam':''}" aria-label="${fmtDate(x)} : ${ev.length} événement(s), ${dur(m)} de révision${ex.length?', examen':''}${dv.length?`, ${dv.length} travail(aux) à rendre`:''}"><span>${+x.slice(8)}</span>${ex.length?'<em>★</em>':''}${dv.length?'<s>📎</s>':''}<i>${ev.slice(0,3).map(()=>'<u></u>').join('')}</i>${m?`<small>${(m/60).toFixed(1).replace('.',',')} h</small>`:''}</button>`}).join('')}</div>${legend([['Événements','#B79AD6'],['Examen ★','#D97A9B'],['📎 Travail à rendre','#D9A98F']])}`); }
   if(v==='global'){ const hz=horizonOf(S,today()); label=`Jusqu’au ${fmtDate(hz.date,{day:'numeric',month:'long',year:'numeric'})}${hz.provisoire?' (provisoire)':''}`; let rows='', max=1; const weeks=[]; for(let w=weekStart(today());w<=hz.date;w=addDays(w,7)){ const days=Array.from({length:7},(_,i)=>addDays(w,i)); const m=sum(days,x=>sum(tasksOn(x),t=>t.minutes)); max=Math.max(max,m); weeks.push({w,days,m}); }
-    rows=weeks.map(k=>`<li><button type="button" data-act="openWeek" data-d="${k.w}"><b>${fmtShort(k.w)}</b>${bar(k.m/max*100)}<span>${dur(k.m)}</span></button>${k.days.flatMap(x=>examsOn(x).map(e=>`<p class="exam">★ ${fmtShort(x)} · ${esc(e.name)}</p>`)).join('')}</li>`).join(''); body=card('Révisions prévues par semaine',`<ul class="global">${rows}</ul>`); }
+    rows=weeks.map(k=>`<li><button type="button" data-act="openWeek" data-d="${k.w}"><b>${fmtShort(k.w)}</b>${bar(k.m/max*100)}<span>${dur(k.m)}</span></button>${k.days.flatMap(x=>examsOn(x).map(e=>`<p class="exam">★ ${fmtShort(x)} · ${esc(e.name)}</p>`)).join('')}${k.days.flatMap(x=>dueOn(x).filter(w=>w.status!=='Rendu').map(w=>`<p class="due">📎 ${fmtShort(x)} · ${esc(w.title)}</p>`)).join('')}</li>`).join(''); body=card('Révisions prévues par semaine',`<ul class="global">${rows}</ul>`); }
   const step=v==='jour'?1:v==='semaine'?7:30;
   return pageHead('Mon planning',label,btn('+ Événement','addEvent','primary')+btn('Week-ends travaillés','addWeekend','ghost')+btn(S.planInfo?'Régénérer':'Générer','generate','ghost'))+
   tabs([['jour','Jour'],['semaine','Semaine'],['mois','Mois'],['global','Global']],v,'planView')+
@@ -1077,19 +1146,21 @@ function startTimer(pre){
   if(S.timer){ location.hash='chrono'; render(); return toast('Une session est déjà en cours.'); }
   UI.chrono={...UI.chrono,...pre}; closeModal(); go('chrono');
 }
-ACT.startTask=el=>{ const t=S.tasks.find(x=>x.id===el.dataset.id); startTimer({subjectId:t.subjectId||'',notionId:t.notionId||'',taskId:t.id,method:t.method}); };
-ACT.startNotion=el=>{ const n=notionOf(S,el.dataset.id); startTimer({subjectId:n.subjectId,notionId:n.id,taskId:'',method:'Active recall'}); };
+ACT.startTask=el=>{ const t=S.tasks.find(x=>x.id===el.dataset.id); startTimer({subjectId:t.subjectId||'',notionId:t.notionId||'',devoirId:t.devoirId||'',taskId:t.id,method:t.method}); };
+ACT.startNotion=el=>{ const n=notionOf(S,el.dataset.id); startTimer({subjectId:n.subjectId,notionId:n.id,devoirId:'',taskId:'',method:'Active recall'}); };
+ACT.startDevoir=el=>{ const w=devoirOf(S,el.dataset.id); startTimer({subjectId:w.subjectId||'',notionId:'',devoirId:w.id,taskId:'',method:'Travail à rendre'}); };
 function viewChrono(){
   const t=S.timer;
   let top;
   if(t){
     const c=timerCalc(t);
-    top=card('',`<div class="timer ${c.phase}"><p class="meta">${dot(subColor(t.subjectId))}${esc(subName(t.subjectId))}${t.notionId?' · '+esc(notionOf(S,t.notionId)?.title||''):''}</p><p id="tphase" class="phase"></p><p id="tclock" class="clock" role="timer">00:00</p><p id="tworked" class="muted"></p><p class="muted">${esc(t.method)} · ${MODES[t.mode].l}${t.w?` (${t.w}/${t.b})`:''}</p><div class="row center">${t.since?btn('⏸ Pause','tPause','primary big'):btn('▶ Reprendre','tResume','primary big')}${btn('✓ Terminer','tStop','big')}${btn('Abandonner','tCancel','ghost')}</div><p class="muted">Le temps reste juste même si l’écran s’éteint ou si tu quittes l’application. Aucune alarme ne sonne en arrière-plan.</p></div>`,{cls:'blush'});
+    top=card('',`<div class="timer ${c.phase}"><p class="meta">${dot(subColor(t.subjectId))}${esc(subName(t.subjectId))}${t.notionId?' · '+esc(notionOf(S,t.notionId)?.title||''):''}${t.devoirId?' · 📎 '+esc(devoirOf(S,t.devoirId)?.title||''):''}</p><p id="tphase" class="phase"></p><p id="tclock" class="clock" role="timer">00:00</p><p id="tworked" class="muted"></p><p class="muted">${esc(t.method)} · ${MODES[t.mode].l}${t.w?` (${t.w}/${t.b})`:''}</p><div class="row center">${t.since?btn('⏸ Pause','tPause','primary big'):btn('▶ Reprendre','tResume','primary big')}${btn('✓ Terminer','tStop','big')}${btn('Abandonner','tCancel','ghost')}</div><p class="muted">Le temps reste juste même si l’écran s’éteint ou si tu quittes l’application. Aucune alarme ne sonne en arrière-plan.</p></div>`,{cls:'blush'});
   } else {
     const p=UI.chrono||(UI.chrono={mode:'p25',w:40,b:8});
     top=card('Nouvelle session',`<div class="fgrid">
     <div>${field({n:'csub',l:'Matière',t:'select',o:[['','Sans matière'],...S.subjects.map(x=>[x.id,x.name])]},{csub:p.subjectId})}</div>
     <div>${field({n:'cnot',l:'Notion',t:'select',o:[['','Aucune'],...S.notions.filter(n=>!p.subjectId||n.subjectId===p.subjectId).map(n=>[n.id,n.title])]},{cnot:p.notionId})}</div>
+    <div>${field({n:'cdev',l:'Travail à rendre',t:'select',o:[['','Aucun'],...S.devoirs.filter(w=>w.status!=='Rendu').map(w=>[w.id,w.title])]},{cdev:p.devoirId})}</div>
     <div>${field({n:'cmet',l:'Méthode',t:'select',o:METHODES},{cmet:p.method||'Active recall'})}</div>
     <div>${field({n:'ctask',l:'Tâche du jour liée',t:'select',o:[['','Aucune'],...tasksOn(today()).filter(t=>t.status!=='faite').map(t=>[t.id,t.title])]},{ctask:p.taskId})}</div></div>
     ${tabs(Object.entries(MODES).map(([k,m])=>[k,m.l]),p.mode||'p25','tMode')}
@@ -1098,20 +1169,21 @@ function viewChrono(){
   }
   const recent=[...S.sessions].sort((a,b)=>(b.date+b.id).localeCompare(a.date+a.id)).slice(0,12);
   return pageHead('Chronomètre','Le temps passé et le travail accompli sont notés séparément.',btn('+ Session oubliée','manualSession','ghost'))+top+
-   card('Dernières sessions',recent.length?`<ul class="plain">${recent.map(x=>`<li>${dot(subColor(x.subjectId))}<button type="button" class="link grow" data-act="editSession" data-id="${x.id}">${fmtShort(x.date)} · ${esc(notionOf(S,x.notionId)?.title||subName(x.subjectId))}${x.done?`<small> · ${esc(x.done)}</small>`:''}</button><b>${dur(x.minutes)}</b></li>`).join('')}</ul>`:empty('Ta première session apparaîtra ici.'));
+   card('Dernières sessions',recent.length?`<ul class="plain">${recent.map(x=>`<li>${dot(subColor(x.subjectId))}<button type="button" class="link grow" data-act="editSession" data-id="${x.id}">${fmtShort(x.date)} · ${esc(notionOf(S,x.notionId)?.title||devoirOf(S,x.devoirId)?.title||subName(x.subjectId))}${x.done?`<small> · ${esc(x.done)}</small>`:''}</button><b>${dur(x.minutes)}</b></li>`).join('')}</ul>`:empty('Ta première session apparaîtra ici.'));
 }
 function chronoRead(){
   const p=UI.chrono; if(!$('#f_csub')) return p;
-  Object.assign(p,{subjectId:$('#f_csub').value,notionId:$('#f_cnot').value,method:$('#f_cmet').value,taskId:$('#f_ctask').value});
+  Object.assign(p,{subjectId:$('#f_csub').value,notionId:$('#f_cnot').value,method:$('#f_cmet').value,taskId:$('#f_ctask').value,devoirId:$('#f_cdev').value});
   if($('#f_cw')){ p.w=clamp(+$('#f_cw').value||40,1,180); p.b=clamp(+$('#f_cb').value||0,0,60); }
   return p;
 }
 ACT.tMode=el=>{chronoRead().mode=el.dataset.v;render();};
 ACT.tStart=()=>{
   const p={...chronoRead()}, m=MODES[p.mode||'p25'];
-  const task=S.tasks.find(t=>t.id===p.taskId); if(task){ p.subjectId=p.subjectId||task.subjectId; p.notionId=p.notionId||task.notionId; }
+  const task=S.tasks.find(t=>t.id===p.taskId); if(task){ p.subjectId=p.subjectId||task.subjectId; p.notionId=p.notionId||task.notionId; p.devoirId=task.devoirId||p.devoirId; }
+  if(p.devoirId){ p.notionId=''; p.subjectId=devoirOf(S,p.devoirId)?.subjectId||p.subjectId; p.method='Travail à rendre'; }
   if(p.notionId) p.subjectId=notionOf(S,p.notionId).subjectId;
-  S.timer={subjectId:p.subjectId||'',notionId:p.notionId||'',taskId:p.taskId||'',method:p.method,mode:p.mode||'p25',w:p.mode==='perso'?p.w:m.w,b:p.mode==='perso'?p.b:m.b,date:today(),acc:0,since:Date.now()};
+  S.timer={subjectId:p.subjectId||'',notionId:p.notionId||'',devoirId:p.devoirId||'',taskId:p.taskId||'',method:p.method,mode:p.mode||'p25',w:p.mode==='perso'?p.w:m.w,b:p.mode==='perso'?p.b:m.b,date:today(),acc:0,since:Date.now()};
   persist(); render();
 };
 ACT.tPause=()=>{const t=S.timer;t.acc+=Date.now()-t.since;t.since=null;persist();render();};
@@ -1119,19 +1191,21 @@ ACT.tResume=()=>{S.timer.since=Date.now();persist();render();};
 ACT.tCancel=()=>confirmBox('Abandonner la session','Le temps de cette session ne sera pas enregistré.','Abandonner',()=>{S.timer=null;persist();render();});
 ACT.tStop=()=>{
   const t=S.timer; if(t.since){ t.acc+=Date.now()-t.since; t.since=null; persist(); render(); }
-  sessionModal({id:uid(),date:t.date,subjectId:t.subjectId,notionId:t.notionId,taskId:t.taskId,method:t.method,minutes:Math.round(timerCalc(t).worked/6e4),source:'chrono'},true,true);
+  sessionModal({id:uid(),date:t.date,subjectId:t.subjectId,notionId:t.notionId,devoirId:t.devoirId||'',taskId:t.taskId,method:t.method,minutes:Math.round(timerCalc(t).worked/6e4),source:'chrono'},true,true);
 };
 function sessionModal(x,isNew,fromTimer){
-  const task=S.tasks.find(t=>t.id===x.taskId);
-  const fields=[
+  const task=S.tasks.find(t=>t.id===x.taskId), work=devoirOf(S,x.devoirId);
+  const manual=isNew&&!fromTimer;
+  let fields=[
     {n:'date',l:'Date',t:'date',half:true,req:true},{n:'minutes',l:'Temps réellement travaillé (min)',t:'number',half:true,min:1,max:900,req:true},
-    ...(isNew&&!fromTimer?[{n:'subjectId',l:'Matière',t:'select',half:true,o:[['','Sans matière'],...S.subjects.map(s=>[s.id,s.name])]},{n:'notionId',l:'Notion',t:'select',half:true,o:[['','Aucune'],...S.notions.map(n=>[n.id,`${subName(n.subjectId)} · ${n.title}`])]},{n:'method',l:'Méthode',t:'select',o:METHODES}]:[]),
+    ...(isNew&&!fromTimer?[{n:'subjectId',l:'Matière',t:'select',half:true,o:[['','Sans matière'],...S.subjects.map(s=>[s.id,s.name])]},{n:'notionId',l:'Notion',t:'select',half:true,o:[['','Aucune'],...S.notions.map(n=>[n.id,`${subName(n.subjectId)} · ${n.title}`])]},{n:'devoirId',l:'Travail à rendre',t:'select',o:[['','Aucun'],...S.devoirs.map(w=>[w.id,w.title])]},{n:'method',l:'Méthode',t:'select',o:METHODES}]:[]),
     {n:'done',l:'Ce que j’ai accompli',t:'textarea'},
-    ...(isNew&&x.notionId!==undefined?[{n:'progress',l:'Avancement gagné sur la notion (%)',t:'number',min:0,max:100,help:'La quantité accomplie, indépendamment du temps passé. À 100 % cumulés, la notion passe en mémorisation.'}]:[]),
+    ...(isNew&&x.notionId!==undefined?[{n:'progress',l:work?`Avancement gagné sur « ${work.title} » (%)`:manual?'Avancement gagné sur la notion ou le travail (%)':'Avancement gagné sur la notion (%)',t:'number',min:0,max:100,help:work?`Actuellement ${devoirPct(work)} %. La quantité accomplie, indépendamment du temps passé.`:'La quantité accomplie, indépendamment du temps passé. Pour une notion, 100 % cumulés la font passer en mémorisation.'}]:[]),
     ...(isNew&&task&&task.status!=='faite'?[{n:'taskStatus',l:`Tâche « ${task.title} »`,t:'select',o:[['à faire','Pas terminée'],['partielle','Partiellement faite'],['faite','Terminée']]}]:[]),
     {n:'concentration',l:'Concentration',t:'scale',max:10},{n:'understanding',l:'Compréhension',t:'scale'},
     {n:'difficulties',l:'Difficultés rencontrées',t:'textarea'},{n:'needReview',l:'Je dois revoir cette notion',t:'check'}
   ];
+  if(work) fields=fields.filter(f=>!['understanding','needReview'].includes(f.n));
   formModal(isNew?(fromTimer?'Fin de session':'Session oubliée'):'Modifier la session',fields,x,v=>{
     if(v.date>today()) return 'La date d’une session ne peut pas être dans le futur.';
     closeModal(); if(fromTimer) S.timer=null;
@@ -1140,8 +1214,15 @@ function sessionModal(x,isNew,fromTimer){
       const rec={...x,...v,progress:+v.progress||0}; delete rec.taskStatus;
       if(rec.notionId) rec.subjectId=notionOf(s,rec.notionId)?.subjectId||rec.subjectId;
       s.sessions.push(rec);
+      const dw=devoirOf(s,rec.devoirId);
+      if(dw){ rec.notionId=''; rec.subjectId=dw.subjectId||rec.subjectId; }
       const t=s.tasks.find(t=>t.id===rec.taskId), n=notionOf(s,rec.notionId);
       if(t){ t.actual=(t.actual||0)+rec.minutes; if(v.taskStatus&&v.taskStatus!=='à faire'){ t.status=v.taskStatus; if(v.taskStatus==='partielle') t.pct=rec.progress||50; } }
+      if(dw){
+        if(rec.progress>0){ const added=addWork(dw,rec.progress); if(t&&t.devoirId===dw.id&&t.status==='faite') t.devAdded=added; }
+        else if(t&&t.devoirId===dw.id&&t.status==='faite') applyTask(s,t);
+        if(dw.status==='À faire') dw.status='En cours';
+      }
       if(n){
         if(v.difficulties) n.difficulties=v.difficulties;
         const wasLearning=LEARN.includes(n.status), before=JSON.stringify(n), finished=t&&t.status==='faite';
@@ -1286,7 +1367,7 @@ function viewStats(){
   const done=tk.filter(x=>x.status==='faite').length;
   return pageHead('Statistiques',`Du ${fmtShort(from)} au ${fmtShort(to)}`,btn('Exporter en CSV','exportCSV','ghost'))+
   `<div class="filters"><select id="sper" data-change="sper" aria-label="Période">${opt([['7','7 derniers jours'],['30','30 derniers jours'],['week','Cette semaine'],['month','Ce mois-ci'],['all','Depuis le début'],['custom','Dates au choix']],f.period)}</select><select id="ssub" data-change="ssub" aria-label="Matière">${opt([['','Toutes les matières'],...S.subjects.map(x=>[x.id,x.name])],sid)}</select>${f.period==='custom'?`<input type="date" id="sfrom" value="${from}" data-change="sfrom" aria-label="Du"><input type="date" id="sto" value="${to}" data-change="sto" aria-label="Au">`:''}</div>
-  ${card('',`<div class="kpis"><div><b>${dur(sum(ss,x=>x.minutes))}</b><span>sur la période</span></div><div><b>${dur(sum(S.sessions.filter(x=>!sid||x.subjectId===sid),x=>x.minutes))}</b><span>au total</span></div><div><b>${tk.length?Math.round(done/tk.length*100)+' %':'—'}</b><span>tâches terminées (${done}/${tk.length})</span></div><div><b>${studied}</b><span>notions étudiées</span></div><div><b>${mastered}</b><span>maîtrisées</span></div><div><b>${ns.length-mastered}</b><span>restant à travailler</span></div></div><p class="muted">Les notions reflètent leur état actuel. Les tâches futures ne sont pas comptées.</p>`)}
+  ${card('',`<div class="kpis"><div><b>${dur(sum(ss,x=>x.minutes))}</b><span>sur la période</span></div><div><b>${dur(sum(S.sessions.filter(x=>!sid||x.subjectId===sid),x=>x.minutes))}</b><span>au total</span></div><div><b>${tk.length?Math.round(done/tk.length*100)+' %':'—'}</b><span>tâches terminées (${done}/${tk.length})</span></div><div><b>${studied}</b><span>notions étudiées</span></div><div><b>${mastered}</b><span>maîtrisées</span></div><div><b>${ns.length-mastered}</b><span>restant à travailler</span></div><div><b>${S.devoirs.filter(w=>w.status==='Rendu'&&inR(w.sentAt||w.due)&&(!sid||w.subjectId===sid)).length}</b><span>travaux rendus</span></div></div><p class="muted">Les notions reflètent leur état actuel. Les tâches futures ne sont pas comptées.</p>`)}
   <div class="grid-cards charts">
   ${card('Heures par jour : prévu et réel',barChart(dayList.map(d=>+d.slice(8)+'/'+d.slice(5,7)),[{name:'Prévu',color:'#E5D9F2',values:dayList.map(d=>h(planned(d)))},{name:'Réel',color:'#D97A9B',values:dayList.map(d=>h(real(d)))}],{fmt:v=>dur(v*60),unit:' h'})+(n>31?'<p class="muted">31 derniers jours de la période.</p>':''))}
   ${card('Heures par semaine',barChart(weeks.map(fmtShort),[{name:'Prévu',color:'#E5D9F2',values:weeks.map(w=>h(wk(planned,w)))},{name:'Réel',color:'#B79AD6',values:weeks.map(w=>h(wk(real,w)))}],{fmt:v=>dur(v*60),unit:' h'}))}
@@ -1310,7 +1391,7 @@ function badges(){
   const rest=(()=>{ if(!days.length) return false; for(let d=addDays(days[0],1);d<today();d=addDays(d,1)) if((S.settings.restDays||[]).includes(dow(d))&&!days.includes(d)) return true; return false; })();
   const chapDone=S.chapters.some(c=>{const n=S.notions.filter(n=>n.chapterId===c.id);return n.length&&n.every(n=>n.status==='Maîtrisé');});
   const subDone=S.subjects.some(x=>{const n=S.notions.filter(n=>n.subjectId===x.id);return n.length&&n.every(n=>!LEARN.includes(n.status));});
-  return [['🌱','Première session',days.length>0,'Enregistrer une session'],['⏳','10 heures de travail',total>=600,dur(total)+' sur 10 h'],['🌷','25 heures',total>=1500,dur(total)+' sur 25 h'],['👑','50 heures',total>=3000,dur(total)+' sur 50 h'],['📖','Premier chapitre maîtrisé',chapDone,'Toutes les notions d’un chapitre maîtrisées'],['🎀','Une semaine régulière',regular,'5 jours de révision sur 7, repos compris'],['🛁','Repos respecté',rest,'Un jour de repos choisi, vraiment reposé'],['🏆','Matière entièrement révisée',subDone,'Toutes les notions d’une UE découvertes'],['💗','Prendre soin de soi',Object.keys(S.moods).length>=7,'7 ressentis notés'],['⭐','Premier bilan',Object.keys(S.bilans).length>0,'Faire un bilan du jour']];
+  return [['🌱','Première session',days.length>0,'Enregistrer une session'],['⏳','10 heures de travail',total>=600,dur(total)+' sur 10 h'],['🌷','25 heures',total>=1500,dur(total)+' sur 25 h'],['👑','50 heures',total>=3000,dur(total)+' sur 50 h'],['📖','Premier chapitre maîtrisé',chapDone,'Toutes les notions d’un chapitre maîtrisées'],['🎀','Une semaine régulière',regular,'5 jours de révision sur 7, repos compris'],['🛁','Repos respecté',rest,'Un jour de repos choisi, vraiment reposé'],['🏆','Matière entièrement révisée',subDone,'Toutes les notions d’une UE découvertes'],['💗','Prendre soin de soi',Object.keys(S.moods).length>=7,'7 ressentis notés'],['📎','Premier travail rendu',S.devoirs.some(w=>w.status==='Rendu'),'Marquer un travail comme rendu'],['⭐','Premier bilan',Object.keys(S.bilans).length>0,'Faire un bilan du jour']];
 }
 function viewRecompenses(){
   const b=badges(), stars=S.tasks.filter(t=>t.status==='faite').length, hearts=Object.values(S.essentials).flat().filter(e=>e.done).length;
@@ -1341,6 +1422,7 @@ function proposalHTML(p,i){
   let b='';
   if(p.kind==='event') b=`<h3>Ajouter un événement</h3>${p.note?`<p class="note">${p.note}</p>`:''}<div class="fgrid">${[{n:`p${i}_type`,l:'Type',t:'select',o:TYPES_EV},{n:`p${i}_date`,l:'Date',t:'date'},{n:`p${i}_start`,l:'Début',t:'time'},{n:`p${i}_end`,l:'Fin',t:'time'}].map(f=>`<div>${field(f,{[f.n]:p[f.n.split('_')[1]]})}</div>`).join('')}</div>${p.allDay?'<p class="muted">Toute la journée si les horaires restent vides.</p>':''}${p.date?`<p><b>${fmtDate(p.date)}</b></p>`:''}`;
   if(p.kind==='exam') b=`<h3>Modifier une date d’examen</h3><p>Nouvelle date proposée :</p><div class="fgrid"><div>${field({n:`p${i}_subjectId`,l:'Matière',t:'select',o:subs},{[`p${i}_subjectId`]:p.subjectId})}</div><div>${field({n:`p${i}_date`,l:'Date',t:'date'},{[`p${i}_date`]:p.date})}</div></div>`;
+  if(p.kind==='devoir') b=`<h3>Ajouter un travail à rendre</h3><div class="fgrid">${[{n:`p${i}_title`,l:'Intitulé'},{n:`p${i}_type`,l:'Type',t:'select',o:TYPES_DEVOIR},{n:`p${i}_subjectId`,l:'Matière',t:'select',o:[['','Sans matière'],...S.subjects.map(x=>[x.id,x.name])]},{n:`p${i}_date`,l:'Date limite',t:'date'},{n:`p${i}_time`,l:'Heure limite (facultatif)',t:'time'},{n:`p${i}_minutes`,l:'Temps estimé (min), à confirmer',t:'number',min:10,max:6000}].map(f=>`<div>${field(f,{[f.n]:f.n.endsWith('_minutes')?120:p[f.n.split('_')[1]]})}</div>`).join('')}</div>`;
   if(p.kind==='light') b=`<h3>Alléger une journée</h3><p>${fmtDate(p.date)} : capacité de révision réduite de moitié. Prends soin de toi.</p>`;
   if(p.kind==='weak') b=`<h3>Marquer comme « À revoir »</h3><div class="fgrid"><div>${field({n:`p${i}_target`,l:'Élément concerné',t:'select',o:[...p.candidates.map(c=>[`${c.type}:${c.id}`,`${c.type==='chapter'?'Chapitre':'Notion'} : ${c.title}`]),['new','Créer une nouvelle notion']]},{[`p${i}_target`]:p.target})}</div><div>${field({n:`p${i}_subjectId`,l:'Matière (si nouvelle notion)',t:'select',o:subs},{[`p${i}_subjectId`]:p.subjectId})}</div></div>${field({n:`p${i}_topic`,l:'Intitulé (si nouvelle notion)'},{[`p${i}_topic`]:p.topic})}`;
   if(p.kind==='items') b=`<h3>Ajouter ${p.count} ${p.what==='chapter'?'chapitre(s)':'notion(s)'}</h3><div class="fgrid"><div>${field({n:`p${i}_subjectId`,l:'Matière',t:'select',o:subs},{[`p${i}_subjectId`]:p.subjectId})}</div><div>${field({n:`p${i}_minutes`,l:'Temps par élément (min), à confirmer',t:'number',min:5,max:3000},{[`p${i}_minutes`]:p.what==='chapter'?120:45})}</div></div>${field({n:`p${i}_titles`,l:'Titres, un par ligne (à remplacer par les vrais)',t:'textarea',rows:Math.min(p.count,6)},{[`p${i}_titles`]:Array.from({length:p.count},(_,k)=>`${p.what==='chapter'?'Chapitre':'Notion'} à nommer ${k+1}`).join('\n')})}`;
@@ -1348,7 +1430,7 @@ function proposalHTML(p,i){
   return card('',src+b+on);
 }
 function viewAssistant(){
-  const ex=['Je travaille samedi de 9 h à 17 h.','J’ai un rendez-vous mardi à 14 h.','Je n’ai pas compris le chapitre sur la régulation des génomes.','J’ai trois nouveaux chapitres en bioinformatique.','Je suis trop fatiguée aujourd’hui.','Mon examen a été déplacé au 12 janvier.'];
+  const ex=['Je travaille samedi de 9 h à 17 h.','J’ai un rendez-vous mardi à 14 h.','Je n’ai pas compris le chapitre sur la régulation des génomes.','J’ai trois nouveaux chapitres en bioinformatique.','Je suis trop fatiguée aujourd’hui.','Mon examen a été déplacé au 12 janvier.','J’ai un compte rendu de TP à rendre le 15 décembre.'];
   const p=UI.proposals;
   return pageHead('Assistant de planification','Écris avec tes mots, vérifie, puis valide.')+
   card('',`<p class="note"><b>Ce n’est pas une intelligence artificielle.</b> L’assistant reconnaît des formulations simples à l’aide de règles, directement sur ton appareil. Une vraie IA demanderait une API externe, généralement payante, et l’envoi de tes phrases à un serveur. Pour le reste, utilise les formulaires.</p><label for="atext">Ce qui change</label><textarea id="atext" rows="4" data-input="atext" placeholder="Une phrase par information">${esc(UI.assistantText)}</textarea><div class="row">${btn('Voir les changements proposés','analyze','primary')}</div><details><summary>Exemples compris</summary><div class="chips">${ex.map(e=>btn(esc(e),'example','sm ghost',`data-v="${esc(e)}"`)).join('')}</div></details>`,{cls:'lilac'})+
@@ -1362,9 +1444,10 @@ ACT.applyProposals=()=>{
   for(const [i,p] of UI.proposals.entries()){
     if(p.kind==='unknown'||!$(`#p${i}_on`)?.checked) continue;
     const val=k=>$(`#f_p${i}_${k}`)?.value.trim();
-    const x={...p}; for(const k of ['type','date','start','end','subjectId','target','topic','minutes','titles']) if(val(k)!==undefined) x[k]=val(k);
+    const x={...p}; for(const k of ['type','title','time','date','start','end','subjectId','target','topic','minutes','titles']) if(val(k)!==undefined) x[k]=val(k);
     if(x.kind==='event'){ if(!x.date) return toast('Une date manque.'); x.allDay=!x.start&&!x.end; if(!x.allDay&&(!x.start||!x.end||x.start===x.end)) return toast('Vérifie les horaires de l’événement.'); }
     if((x.kind==='exam'||x.kind==='items'||(x.kind==='weak'&&x.target==='new'))&&!x.subjectId) return toast('Choisis la matière concernée (ajoute-la d’abord si besoin).');
+    if(x.kind==='devoir'&&(!x.title||!x.date||!(+x.minutes>=10))) return toast('Pour un travail à rendre, il faut un intitulé, une date limite et un temps estimé.');
     if(x.kind==='exam'&&!x.date) return toast('La date d’examen manque.');
     chosen.push(x);
   }
@@ -1374,6 +1457,7 @@ ACT.applyProposals=()=>{
     for(const p of chosen){
       if(p.kind==='event') s.events.push({id:uid(),type:p.type,title:'',date:p.date,start:p.start,end:p.end,allDay:p.allDay,recur:'none',flex:'Fixe',except:[]});
       if(p.kind==='exam') subjectOf(s,p.subjectId).examDate=p.date;
+      if(p.kind==='devoir') s.devoirs.push({id:uid(),title:p.title,type:p.type,subjectId:p.subjectId||'',due:p.date,dueTime:p.time||'',minutes:+p.minutes,status:'À faire',progress:0,importance:3,steps:[]});
       if(p.kind==='light') s.adjust[p.date]={factor:p.factor,reason:'fatigue'};
       if(p.kind==='items') for(const title of p.titles.split('\n').map(t=>t.trim()).filter(Boolean)){ if(p.what==='chapter') s.chapters.push({id:uid(),subjectId:p.subjectId,parentId:null,title,minutes:+p.minutes||0}); else mk(title,p.subjectId,{minutes:+p.minutes||45}); }
       if(p.kind==='weak'){
@@ -1386,6 +1470,105 @@ ACT.applyProposals=()=>{
   UI.proposals=null; UI.assistantText=''; render();
   proposeReplan('Tes informations ont été enregistrées.');
 };
+
+/* ===== TRAVAUX À RENDRE ===== */
+/* Ajoute de l'avancement ; renvoie la part réellement ajoutée (pour pouvoir annuler) */
+function addWork(w,pct){
+  const before=+w.progress||0, base=Math.max(before,devoirPct({...w,status:'En cours'}));
+  w.progress=Math.round(clamp(base+(+pct||0),0,100)*10)/10;
+  if(w.status==='À faire') w.status='En cours';
+  return Math.max(0,w.progress-before);
+}
+const MODELES_ETAPES={
+  'Compte rendu de TP':['Relire le protocole et mes résultats','Introduction et objectif','Matériel et méthodes','Résultats et figures légendées','Interprétation et discussion','Conclusion et relecture'],
+  'Compte rendu de TD':['Relire les documents','Analyser chaque document','Rédiger les réponses','Conclusion et relecture'],
+  'Rapport':['Plan','Introduction','Développement','Conclusion et références','Relecture et mise en forme'],
+  'Devoir maison':['Lire le sujet et les consignes','Répondre aux questions','Relecture'],
+  'Exposé / présentation':['Recherches','Plan','Diapositives','Préparer l’oral','Répétition chronométrée'],
+  'Analyse d’article':['Lire l’article','Analyser les figures','Rédiger la synthèse','Relecture'],
+  'Dossier / projet':['Cadrer le sujet','Recherches','Rédaction','Références','Relecture'],
+  'Autre':['Préparer','Réaliser','Relire']
+};
+const parseSteps=(text,old=[])=>String(text||'').split('\n').map(x=>x.trim()).filter(Boolean).map(t=>old.find(o=>o.text===t)||{id:uid(),text:t,done:false});
+function dueLabel(w){
+  if(w.status==='Rendu') return w.sentAt?`Rendu le ${fmtShort(w.sentAt)}`:'Rendu';
+  const n=diffDays(today(),w.due);
+  if(n<0||(n===0&&w.dueTime&&toMin(w.dueTime)<nowMin())) return 'Échéance passée';
+  return n===0?'Aujourd’hui':n===1?'Demain':`Dans ${n} jours`;
+}
+const pendingWorks=()=>S.devoirs.filter(w=>w.status!=='Rendu').sort((a,b)=>(a.due+(a.dueTime||'24')).localeCompare(b.due+(b.dueTime||'24')));
+function homeDevoirs(){
+  const l=pendingWorks();
+  return card('Travaux à rendre',l.length?`<ul class="plain">${l.slice(0,4).map(w=>`<li>${dot(subColor(w.subjectId))}<button type="button" class="link grow" data-act="editDevoir" data-id="${w.id}">${esc(w.title)}<small> · ${fmtShort(w.due)}${w.dueTime?' à '+w.dueTime:''} · ${devoirPct(w)} %</small></button><span class="left-days">${dueLabel(w)}</span></li>`).join('')}</ul>${l.length>4?btn(`Voir les ${l.length} travaux`,'go','sm ghost','data-v="devoirs"'):''}`:'<p class="muted">Aucun travail en attente.</p>',{action:btn('+ Travail','addDevoir','sm')});
+}
+function workCard(w){
+  const pct=devoirPct(w), sent=w.status==='Rendu', st=w.steps||[], rem=devoirRemaining(w);
+  const planned=sum(S.tasks.filter(t=>t.devoirId===w.id&&t.status==='à faire'&&t.date>=today()),t=>t.minutes);
+  const spent=sum(S.sessions.filter(x=>x.devoirId===w.id),x=>x.minutes);
+  return `<article class="card work" style="--c:${esc(subColor(w.subjectId))}"><div class="card-h"><h3>${esc(w.title)}</h3><span class="left-days">${dueLabel(w)}</span></div>
+  <p class="muted">${dot(subColor(w.subjectId))} ${esc(subjectOf(S,w.subjectId)?.name||'Sans matière')} · ${esc(w.type)} · à rendre le ${fmtDate(w.due,{weekday:'short',day:'numeric',month:'long'})}${w.dueTime?' avant '+w.dueTime:''}</p>
+  <p><span class="tag ${sent?'s6':''}">${w.status}</span> ${w.group?`<span class="tag">avec ${esc(w.group)}</span>`:''} ${w.weight?`<span class="tag">poids : ${esc(w.weight)}</span>`:''} ${sent&&w.grade!==''&&w.grade!=null?`<span class="tag">note : ${esc(w.grade)}/20</span>`:''}</p>
+  ${bar(pct,subColor(w.subjectId))}<p class="muted"><b>${pct} %</b> accompli · ${dur(spent)} travaillées${sent?'':` · ${dur(rem)} estimées restantes · ${dur(planned)} au planning`}</p>
+  ${st.length?`<ul class="steps">${st.map(z=>`<li class="${z.done?'done':''}"><button type="button" class="tick" role="checkbox" aria-checked="${!!z.done}" aria-label="${esc(z.text)}" data-act="stepToggle" data-id="${w.id}" data-s="${z.id}">${z.done?'♥':''}</button><span>${esc(z.text)}</span></li>`).join('')}</ul>`:''}
+  ${w.instructions?`<details><summary>Consignes et notes</summary><p class="pre">${esc(w.instructions)}</p></details>`:''}
+  ${w.where?`<p class="muted">Dépôt : ${esc(w.where)}</p>`:''}
+  <div class="row">${sent?btn('Rouvrir','reopenDevoir','sm ghost',`data-id="${w.id}"`):btn('✓ Marquer comme rendu','sendDevoir','sm primary',`data-id="${w.id}"`)+btn('▶ Travailler','startDevoir','sm',`data-id="${w.id}"`)}${btn('Modifier','editDevoir','sm ghost',`data-id="${w.id}"`)}</div></article>`;
+}
+function viewDevoirs(){
+  const pend=pendingWorks(), done=S.devoirs.filter(w=>w.status==='Rendu').sort((a,b)=>(b.sentAt||b.due).localeCompare(a.sentAt||a.due));
+  const filter=UI.workTab||'pending', list=filter==='pending'?pend:done;
+  return pageHead('Travaux à rendre','Comptes rendus, devoirs, rapports, exposés : tout au même endroit.',btn('+ Travail à rendre','addDevoir','primary'))+
+  tabs([['pending',`En cours (${pend.length})`],['done',`Rendus (${done.length})`]],filter,'workTab')+
+  (list.length?`<div class="grid-cards">${list.map(workCard).join('')}</div>`:empty(filter==='pending'?'Aucun travail en attente. Ajoute le prochain dès que tu le reçois.':'Tes travaux rendus apparaîtront ici.',filter==='pending'?btn('+ Ajouter un travail','addDevoir','primary'):''));
+}
+ACT.workTab=el=>{UI.workTab=el.dataset.v;render();};
+const workFields=()=>[
+  {n:'title',l:'Intitulé',req:true,ph:'Ex. : compte rendu du TP 2'},
+  {n:'type',l:'Type de travail',t:'select',half:true,o:TYPES_DEVOIR},
+  {n:'subjectId',l:'Matière',t:'select',half:true,o:[['','Sans matière'],...S.subjects.map(x=>[x.id,x.name])]},
+  {n:'due',l:'Date limite',t:'date',half:true,req:true},{n:'dueTime',l:'Heure limite (facultatif)',t:'time',half:true},
+  {n:'minutes',l:'Temps total estimé (min)',t:'number',half:true,min:10,max:6000,req:true},
+  {n:'startDate',l:'Ne pas planifier avant (facultatif)',t:'date',half:true,help:'Ex. : après la séance de TP'},
+  {n:'status',l:'Statut',t:'select',half:true,o:STATUTS_DEVOIR},
+  {n:'progress',l:'Avancement (%)',t:'number',half:true,min:0,max:100},
+  {n:'importance',l:'Importance',t:'scale'},
+  {n:'stepsText',l:'Étapes, une par ligne (facultatif)',t:'textarea',rows:6},
+  {n:'useModel',l:'Si la liste est vide, proposer les étapes habituelles pour ce type',t:'check'},
+  {n:'instructions',l:'Consignes et notes',t:'textarea'},
+  {n:'group',l:'Binôme ou groupe',half:true},{n:'weight',l:'Poids dans la note',half:true,ph:'Ex. : 20 %'},
+  {n:'where',l:'Où le déposer',half:true,ph:'Ex. : Moodle'},{n:'grade',l:'Note obtenue (/20)',t:'number',half:true,min:0,max:20,step:'0.25'},
+  {n:'replan',l:'Mettre le planning à jour (avec aperçu)',t:'check'}
+];
+function dropWorkTasks(s,id){ s.tasks=s.tasks.filter(t=>!(t.devoirId===id&&t.status==='à faire'&&t.date>=today())); }
+function workModal(w,isNew){
+  formModal(isNew?'Nouveau travail à rendre':'Modifier le travail',workFields(),{...w,stepsText:(w.steps||[]).map(z=>z.text).join('\n'),useModel:isNew,replan:true},v=>{
+    if(isNew&&v.status!=='Rendu'&&v.due<today()) return 'La date limite est déjà passée.';
+    if(v.startDate&&v.startDate>v.due) return 'La date de début suit la date limite.';
+    const {stepsText,useModel,replan,...data}=v;
+    data.steps=parseSteps(stepsText,w.steps);
+    if(!data.steps.length&&useModel) data.steps=parseSteps(MODELES_ETAPES[data.type].join('\n'));
+    data.progress=+data.progress||0;
+    data.sentAt=data.status==='Rendu'?(w.sentAt||today()):'';
+    const changed=isNew||['due','dueTime','minutes','startDate','status','progress','subjectId','title'].some(k=>String(w[k]??'')!==String(data[k]??''))||JSON.stringify(w.steps)!==JSON.stringify(data.steps);
+    const oldTitle=w.title;
+    closeModal();
+    commit(isNew?'Travail à rendre ajouté':'Travail mis à jour',s=>{
+      if(isNew) s.devoirs.push({id:w.id,...data}); else Object.assign(devoirOf(s,w.id),data);
+      if(data.status==='Rendu') dropWorkTasks(s,w.id);
+      // titre et matière répercutés sur les tâches déjà posées
+      else if(!isNew&&oldTitle!==data.title) for(const t of s.tasks) if(t.devoirId===w.id&&t.status==='à faire') t.title=t.title.split(oldTitle).join(data.title);
+      for(const t of s.tasks) if(t.devoirId===w.id&&t.status==='à faire') t.subjectId=data.subjectId;
+    });
+    if(replan&&changed&&data.status!=='Rendu') previewPlan({},'Voici comment répartir ce travail avant son échéance.');
+    return false;
+  },{extra:isNew?'':btn('Supprimer','delDevoir','danger',`data-id="${w.id}"`)});
+}
+ACT.addDevoir=el=>workModal({id:uid(),title:'',type:TYPES_DEVOIR[0],subjectId:'',due:el?.dataset.d||'',dueTime:'',minutes:'',status:'À faire',progress:0,importance:3,steps:[]},true);
+ACT.editDevoir=el=>{ const w=devoirOf(S,el.dataset.id); if(w) workModal(w,false); };
+ACT.delDevoir=el=>{ closeModal(); commit('Travail supprimé',s=>{ dropWorkTasks(s,el.dataset.id); s.devoirs=s.devoirs.filter(w=>w.id!==el.dataset.id); }); };
+ACT.sendDevoir=el=>commit('Travail rendu, bravo ♡',s=>{ const w=devoirOf(s,el.dataset.id); w.previousStatus=w.status; w.status='Rendu'; w.sentAt=today(); dropWorkTasks(s,w.id); });
+ACT.reopenDevoir=el=>{ commit('Travail rouvert',s=>{ const w=devoirOf(s,el.dataset.id); w.status=w.previousStatus&&w.previousStatus!=='Rendu'?w.previousStatus:'En cours'; w.sentAt=''; }); proposeReplan('Ce travail est de nouveau à faire.'); };
+ACT.stepToggle=el=>commit('Étape mise à jour',s=>{ const w=devoirOf(s,el.dataset.id), z=w.steps.find(z=>z.id===el.dataset.s); z.done=!z.done; if(z.done&&w.status==='À faire') w.status='En cours'; },{quiet:true});
 
 /* ===== PARAMÈTRES, CONFIGURATION INITIALE, SAUVEGARDE, NAVIGATION ===== */
 const PLATFORM={claude:typeof window!=='undefined'&&!!window.claude?.use, downloads:null, db:null, uid:null, cloudMeta:undefined, update:null};
@@ -1415,7 +1598,7 @@ const backupJSON=()=>JSON.stringify({...S,exportedAt:new Date().toISOString()},n
 ACT.exportJSON=()=>{ saveFile(`my-study-diary-sauvegarde-${today()}.json`,backupJSON(),'application/json'); S.lastExport=today(); persist(); };
 ACT.exportCSV=()=>saveFile(`statistiques-${today()}.csv`,statsCSV(S,statSessions()),'text/csv;charset=utf-8');
 ACT.exportPDF=()=>saveFile(`planning-${today()}.pdf`,buildPDF(planLines(S,today(),addDays(today(),29))),'application/pdf');
-ACT.exportICS=()=>{ if(!S.events.length&&!S.subjects.some(x=>x.examDate)) return toast('Aucun événement à exporter.'); const ics=buildICS(S); if(PLATFORM.claude) showText('mon-agenda.ics',ics); else saveFile('mon-agenda.ics',ics,'text/calendar;charset=utf-8'); };
+ACT.exportICS=()=>{ if(!S.events.length&&!S.subjects.some(x=>x.examDate)&&!S.devoirs.some(w=>w.status!=='Rendu')) return toast('Aucun événement à exporter.'); const ics=buildICS(S); if(PLATFORM.claude) showText('mon-agenda.ics',ics); else saveFile('mon-agenda.ics',ics,'text/calendar;charset=utf-8'); };
 function printableHTML(){ const lines=planLines(S,today(),addDays(today(),29)); return `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Planning</title><body style="font:13px/1.6 sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#4a2d38">${lines.map(l=>`<div style="white-space:pre-wrap;${l.b?'font-weight:700;':''}${l.sz>=13?'font-size:18px;color:#a8456a':''}">${esc(l.t)||'&nbsp;'}</div>`).join('')}</body></html>`; }
 ACT.exportPrint=()=>{
   if(PLATFORM.claude) return saveFile(`planning-imprimable-${today()}.html`,printableHTML(),'text/html');
@@ -1427,7 +1610,7 @@ async function restoreFrom(data,label){
 }
 function importText(text){
   let data; try{ data=validateBackup(JSON.parse(text)); }catch(e){ return toast(e instanceof SyntaxError?'Fichier illisible : ce n’est pas du JSON valide.':e.message); }
-  confirmBox('Importer cette sauvegarde',`Elle contient ${data.subjects.length} matière(s), ${data.notions.length} notion(s), ${data.sessions.length} session(s) et ${data.journal.length} page(s) de journal. Elle REMPLACE les données de cet appareil (une copie de sécurité est gardée).`,'Remplacer mes données',()=>restoreFrom(data,'Sauvegarde importée'));
+  confirmBox('Importer cette sauvegarde',`Elle contient ${data.subjects.length} matière(s), ${data.notions.length} notion(s), ${data.devoirs.length} travail(aux) à rendre, ${data.sessions.length} session(s) et ${data.journal.length} page(s) de journal. Elle REMPLACE les données de cet appareil (une copie de sécurité est gardée).`,'Remplacer mes données',()=>restoreFrom(data,'Sauvegarde importée'));
 }
 ACT.pasteImport=()=>formModal('Coller une sauvegarde',[{n:'json',l:'Contenu JSON',t:'textarea',rows:8,req:true}],{},v=>{closeModal();importText(v.json);return false;});
 ACT.restoreList=async()=>{ const l=((await Store.get('snapshots'))||[]).slice().reverse(); openModal('Copies de sécurité de cet appareil',l.length?`<ul class="plain">${l.map(x=>`<li><span class="grow">${new Date(x.at).toLocaleString('fr-FR',{timeZone:TZ})}<small> · ${x.reason}</small></span>${btn('Restaurer','restoreSnap','sm',`data-at="${x.at}"`)}</li>`).join('')}</ul>`:'<p>Aucune copie pour l’instant.</p>'); };
@@ -1471,7 +1654,7 @@ const hoursFields=()=>[{n:'wake',l:'Réveil',t:'time',half:true},{n:'sleep',l:'C
   {n:'lightDay',l:'Journée allégée',t:'select',o:[['','Aucune'],...[1,2,3,4,5,6,0].map(i=>[i,JOURS[i]])]}];
 const prefFields=()=>[{n:'rhythm',l:'Rythme',t:'select',o:Object.entries(RYTHMES).map(([k,v])=>[k,v.label])},{n:'blockMax',l:'Durée maximale d’un bloc (min)',t:'number',half:true,min:15,max:120},{n:'breakMin',l:'Pause entre deux blocs (min)',t:'number',half:true,min:0,max:60},
   {n:'bufferDays',l:'Marge avant examen sans nouvelle notion (jours)',t:'number',half:true,min:0,max:21},{n:'intervalsText',l:'Rappels espacés (jours)',half:true,help:'Jours après l’apprentissage, ex. : 1, 3, 7, 14, 30'},
-  {n:'methods',l:'Méthodes actives préférées',t:'multi',o:METHODES.filter(m=>m!=='Lecture et compréhension')},{n:'contraintes',l:'Mes contraintes personnelles (mémo)',t:'textarea',help:'Pour qu’une contrainte bloque des créneaux, ajoute-la comme événement.'},{n:'rewards',l:'Afficher les récompenses et célébrations',t:'check'}];
+  {n:'methods',l:'Méthodes actives préférées',t:'multi',o:METHODES.filter(m=>!['Lecture et compréhension','Travail à rendre'].includes(m))},{n:'contraintes',l:'Mes contraintes personnelles (mémo)',t:'textarea',help:'Pour qu’une contrainte bloque des créneaux, ajoute-la comme événement.'},{n:'rewards',l:'Afficher les récompenses et célébrations',t:'check'}];
 function settingsValues(){ const s=S.settings,w=s.windows,e=s.weekendWindows; return {...s,w1:w[0]?.start,w2:w[0]?.end,w3:w[1]?.start,w4:w[1]?.end,w5:w[2]?.start,w6:w[2]?.end,e1:e[0]?.start,e2:e[0]?.end,e3:e[1]?.start,e4:e[1]?.end,maxHours:s.maxPerDay/60,workDayPct:Math.round(s.workDayFactor*100),intervalsText:s.intervals.join(', ')}; }
 function applySettings(v){
   const pairs=(keys)=>{const out=[];for(const [a,b] of keys){ if(v[a]&&v[b]){ if(v[b]<=v[a]) throw new Error('Une plage horaire finit avant de commencer.'); out.push({start:v[a],end:v[b]}); } else if(v[a]||v[b]) throw new Error('Une plage horaire est incomplète.'); } return out;};
@@ -1496,7 +1679,7 @@ function viewParametres(){
   card('Mes données',`<p>Stockage actuel : <b>${mode}</b>. Dernier export : ${S.lastExport?fmtDate(S.lastExport):'jamais'}.</p><p class="muted">Le navigateur peut effacer un stockage local (effacement des données, appareil perdu, longue inactivité dans Safari). Exporte une sauvegarde chaque semaine.</p><div class="row">${btn('Exporter (JSON)','exportJSON','primary')}<label class="btn" for="importFile">Importer une sauvegarde</label><input type="file" id="importFile" accept=".json,application/json" data-change="importFile" class="sr">${btn('Coller une sauvegarde','pasteImport','ghost')}${btn('Restaurer une copie','restoreList','ghost')}</div><div class="row">${btn('Statistiques (CSV)','exportCSV','ghost')}${btn('Planning (PDF)','exportPDF','ghost')}${btn('Planning imprimable','exportPrint','ghost')}${btn('Agenda (ICS)','exportICS','ghost')}</div>`,{cls:'sage'})+
   card('Entre mon iPhone et mon iPad',sync,{cls:'lilac'})+
   settingsForm('sf1','Mon profil',profileFields())+settingsForm('sf2','Horaires et disponibilités',hoursFields())+settingsForm('sf3','Préférences de révision',prefFields())+
-  card('Confidentialité et limites',`<ul><li>Aucun traceur, aucune publicité, aucun envoi à une IA.</li><li>Tes données ne sont pas chiffrées sur l’appareil : protège-le par un code. Le fichier exporté est lisible par quiconque l’ouvre.</li><li>Pas de notifications ni d’alarme en arrière-plan.</li><li>L’assistant fonctionne par règles.</li></ul><div class="row">${btn('Effacer toutes mes données','wipe','danger')}</div><p class="muted">Version 1.0 · format de données ${SCHEMA}</p>`);
+  card('Confidentialité et limites',`<ul><li>Aucun traceur, aucune publicité, aucun envoi à une IA.</li><li>Tes données ne sont pas chiffrées sur l’appareil : protège-le par un code. Le fichier exporté est lisible par quiconque l’ouvre.</li><li>Pas de notifications ni d’alarme en arrière-plan.</li><li>L’assistant fonctionne par règles.</li></ul><div class="row">${btn('Effacer toutes mes données','wipe','danger')}</div><p class="muted">Version 1.1 · format de données ${SCHEMA}</p>`);
 }
 
 /* ----- configuration guidée ----- */
@@ -1521,7 +1704,7 @@ ACT.onbSkip=onbAdvance; ACT.onbBack=()=>{UI.onb--;render();}; ACT.onbDone=onbFin
 ACT.restartOnb=()=>{S.settings.onboarded=false;UI.onb=0;persist();render();scrollTo(0,0);};
 
 /* ----- navigation ----- */
-const VIEWS={accueil:['Accueil','home',viewAccueil],planning:['Mon planning','cal',viewPlanning],matieres:['Mes matières','book',viewMatieres],notions:['Mes notions','leaf',viewNotions],todo:['To-do list','list',viewTodo],chrono:['Chronomètre','clock',viewChrono],humeur:['Mood tracker','heart',viewHumeur],journal:['Journal personnel','pen',viewJournal],bilan:['Bilan du jour','moon',viewBilan],stats:['Statistiques','chart',viewStats],assistant:['Assistant','spark',viewAssistant],recompenses:['Récompenses','star',viewRecompenses],parametres:['Paramètres','gear',viewParametres]};
+const VIEWS={accueil:['Accueil','home',viewAccueil],planning:['Mon planning','cal',viewPlanning],matieres:['Mes matières','book',viewMatieres],notions:['Mes notions','leaf',viewNotions],todo:['To-do list','list',viewTodo],devoirs:['Travaux à rendre','file',viewDevoirs],chrono:['Chronomètre','clock',viewChrono],humeur:['Mood tracker','heart',viewHumeur],journal:['Journal personnel','pen',viewJournal],bilan:['Bilan du jour','moon',viewBilan],stats:['Statistiques','chart',viewStats],assistant:['Assistant','spark',viewAssistant],recompenses:['Récompenses','star',viewRecompenses],parametres:['Paramètres','gear',viewParametres]};
 let VIEW='accueil';
 const currentView=()=>VIEW;
 function go(v){ closeModal(); VIEW=VIEWS[v]?v:'accueil'; try{ if(location.hash.slice(1)!==VIEW) history.replaceState(null,'','#'+VIEW); }catch(_){} render(); scrollTo(0,0); }
