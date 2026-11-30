@@ -5,7 +5,16 @@ const TZ = 'Europe/Paris';
 const HORIZON_PROVISOIRE = '2027-01-31'; // borne de planification, PAS une date d'examen
 
 const STATUTS = ['Non commencé','À découvrir','En cours d’apprentissage','Compris mais non mémorisé','À consolider','À revoir','Maîtrisé'];
-const METHODES = ['Lecture et compréhension','Fiche','Active recall','Flashcards','Exercices','QCM','Annales','Analyse de documents','Restitution de mémoire','Révision orale','Révision rapide','Travail à rendre'];
+const METHODES = ['Lecture et compréhension','Fiche','Active recall','Flashcards','Exercices','QCM','Annales','Analyse de documents','Restitution de mémoire','Révision orale','Révision rapide','Comprendre la correction','Refaire le TD','Revoir le TP','Expliquer le TP','Faire en autonomie','Travail à rendre'];
+/* Catégories : cours magistraux, travaux dirigés, travaux pratiques. Sans catégorie = CM (données d'avant la 1.2). */
+const CATEGORIES = [['CM','Cours (CM)'],['TD','TD'],['TP','TP'],['AF','À faire (travail en autonomie)']];
+const METHODES_CATEGORIE = ['Comprendre la correction','Refaire le TD','Revoir le TP','Expliquer le TP','Faire en autonomie','Travail à rendre'];
+const MINUTES_DEFAUT = {CM:45,TD:60,TP:45,AF:60};
+const kindOf = n => n&&['TD','TP','AF'].includes(n.kind_cat) ? n.kind_cat : 'CM';
+/* « À faire » : un travail à réaliser une fois, pas une notion à mémoriser (ni rappel ni progression de révision) */
+const STATUTS_AF = [['Non commencé','À faire'],['En cours d’apprentissage','En cours'],['Maîtrisé','Terminé']];
+const statusLabel = n => kindOf(n)!=='AF' ? n.status : n.status==='Maîtrisé' ? 'Terminé' : n.status==='En cours d’apprentissage' ? 'En cours' : 'À faire';
+const withKind = (kind,title) => kind==='AF' ? 'À faire · '+title : kind==='CM'||new RegExp('^'+kind+'(?![a-zà-ÿ])','i').test(title) ? title : kind+' · '+title;
 const TYPES_DEVOIR = ['Compte rendu de TP','Compte rendu de TD','Rapport','Devoir maison','Exposé / présentation','Analyse d’article','Dossier / projet','Autre'];
 const STATUTS_DEVOIR = ['À faire','En cours','À relire','Rendu'];
 const EPREUVES = ['QCM','Rédaction','Analyse de documents','Exercices','Oral','Mixte'];
@@ -150,6 +159,7 @@ function horizonOf(s,from){
 }
 const STATUT_FACTEUR = {'Non commencé':1,'À découvrir':1,'En cours d’apprentissage':.75,'Compris mais non mémorisé':.4,'À consolider':.35,'À revoir':.45,'Maîtrisé':0};
 function remainingMin(n){
+  if(kindOf(n)==='AF') return n.status==='Maîtrisé' ? 0 : Math.max(0,Math.ceil((+n.minutes||60)*(1-clamp(n.progress||0,0,100)/100)/5)*5);
   const f=STATUT_FACTEUR[n.status]??1; if(!f) return 0;
   const diff=1+((+n.difficulty||3)-3)*.12;
   const comp=1+(2.5-(n.understanding??2.5))*.06;
@@ -174,6 +184,7 @@ function nextInterval(s,n,examDate,date){
 }
 /* Après un travail évalué sur une notion */
 function applyReview(s,n,{date,understanding,needReview}){
+  if(kindOf(n)==='AF') return n;
   const exam=subjectOf(s,n.subjectId)?.examDate;
   if(understanding) { n.understanding=+understanding; }
   const weak=needReview || (understanding && +understanding<=2);
@@ -190,7 +201,14 @@ function examMethod(sub){
   return {'QCM':'QCM','Rédaction':'Restitution de mémoire','Analyse de documents':'Analyse de documents','Exercices':'Exercices','Oral':'Révision orale'}[(sub?.examTypes||[])[0]]||'Exercices';
 }
 function methodFor(s,n,part){
-  const sub=subjectOf(s,n.subjectId);
+  const sub=subjectOf(s,n.subjectId), cat=kindOf(n);
+  // TD : comprendre puis refaire seule ; TP : revoir la démarche puis savoir l'expliquer
+  if(cat==='AF') return 'Faire en autonomie';
+  if(cat!=='CM'){
+    const [a,b]=cat==='TD'?['Comprendre la correction','Refaire le TD']:['Revoir le TP','Expliquer le TP'];
+    if(LEARN.includes(n.status)||n.status==='Compris mais non mémorisé') return part%2?b:a;
+    return n.status==='À revoir'&&part%2===0?a:b;
+  }
   if(LEARN.includes(n.status)){
     if(part===0 && n.status!=='En cours d’apprentissage' && !(n.progress>0)) return 'Lecture et compréhension';
     return ['Active recall','Fiche',examMethod(sub),'Restitution de mémoire'][part%4];
@@ -199,7 +217,7 @@ function methodFor(s,n,part){
   if(n.status==='À consolider') return part%2?pref[part%pref.length]:examMethod(sub);
   return part%2?examMethod(sub):'Active recall';
 }
-const VERBE = {'Lecture et compréhension':'Comprendre','Fiche':'Faire une fiche sur','Active recall':'Retrouver sans le cours','Flashcards':'Flashcards sur','Exercices':'S’exercer sur','QCM':'QCM sur','Annales':'Annale sur','Analyse de documents':'Analyser des documents sur','Restitution de mémoire':'Restituer de mémoire','Révision orale':'Expliquer à voix haute','Révision rapide':'Revoir rapidement'};
+const VERBE = {'Lecture et compréhension':'Comprendre','Fiche':'Faire une fiche sur','Active recall':'Retrouver sans le cours','Flashcards':'Flashcards sur','Exercices':'S’exercer sur','QCM':'QCM sur','Annales':'Annale sur','Analyse de documents':'Analyser des documents sur','Restitution de mémoire':'Restituer de mémoire','Révision orale':'Expliquer à voix haute','Révision rapide':'Revoir rapidement','Comprendre la correction':'Reprendre et comprendre','Refaire le TD':'Refaire sans la correction','Revoir le TP':'Revoir la démarche et les résultats','Expliquer le TP':'Expliquer de mémoire','Faire en autonomie':'À faire'};
 
 /* Une tâche passée non faite reste comptée comme « prévue » dans les statistiques */
 const wasPlanned=t=>t.status!=='reportée'||!!t.missed;
@@ -270,7 +288,7 @@ function generatePlan(s,opts={}){
     const d=first<from?from:first;
     if(k<6&&d<=to&&d<=deadline(sub)) reviews.push({date:d,n,sub,step,title,chapterId,k});
   };
-  for(const u of units) if(u.n.id && u.n.nextReview) addChain(u.n,u.sub,u.n.nextReview,u.n.step||0,u.title);
+  for(const u of units) if(u.n.id && u.n.nextReview && kindOf(u.n)!=='AF') addChain(u.n,u.sub,u.n.nextReview,u.n.step||0,u.title);
 
   const out=[], days=[];
   for(let d=from; d<=to; d=addDays(d,1)) days.push(d);
@@ -328,12 +346,13 @@ function generatePlan(s,opts={}){
     let revBudget=caps[i]*(rhythm==='imminent'?.7:.4);
     const due=reviews.filter(r=>r.date===date&&!(r.n.id&&kept.some(t=>t.date===date&&t.notionId===r.n.id&&t.kind==='review'&&t.status!=='reportée'))).sort((a,b)=>priorityScore(s,b.n,date)-priorityScore(s,a.n,date));
     for(const r of due){
-      const m=clamp(Math.round((+r.n.minutes||45)*.3/5)*5,10,30);
+      const m=kindOf(r.n)==='TD'?clamp(Math.round((+r.n.minutes||60)*.5/5)*5,20,45):clamp(Math.round((+r.n.minutes||45)*.3/5)*5,10,30);
       const slot=(left>=m&&revBudget>=m)?place(m):null;
       if(!slot){ const nd=addDays(date,1); if(nd<=to&&nd<=deadline(r.sub)) r.date=nd; else reviewsMissed++; continue; }
-      const method=['Active recall','Flashcards','QCM',examMethod(r.sub),'Révision rapide'][(r.step)%5];
+      const cat=kindOf(r.n);
+      const method=cat==='TD'?'Refaire le TD':cat==='TP'?'Expliquer le TP':['Active recall','Flashcards','QCM',examMethod(r.sub),'Révision rapide'][(r.step)%5];
       const lab=s.settings.intervals[clamp(r.step,0,s.settings.intervals.length-1)];
-      push({title:`Rappel J+${lab} · ${r.title}`,subjectId:r.sub.id,notionId:r.n.id||null,chapterId:r.chapterId||null,method,priority:2,kind:'review'},slot);
+      push({title:`Rappel J+${lab} · ${withKind(kindOf(r.n),r.title)}`,subjectId:r.sub.id,notionId:r.n.id||null,chapterId:r.chapterId||null,method,priority:2,kind:'review'},slot);
       revBudget-=slot.minutes;
       const ns=Math.min(r.step+1,s.settings.intervals.length-1);
       addChain(r.n,r.sub,addDays(date,nextInterval(s,{...r.n,step:ns},r.sub.examDate,date)),ns,r.title,r.chapterId,r.k+1);
@@ -343,7 +362,7 @@ function generatePlan(s,opts={}){
       if(!sub.examDate) continue;
       const dd=diffDays(date,sub.examDate);
       if(dd<1||dd>21||(lastAnnale[sub.id]&&diffDays(lastAnnale[sub.id],date)<6)||left<45) continue;
-      if(!s.notions.some(n=>n.subjectId===sub.id)) continue;
+      if(!s.notions.some(n=>n.subjectId===sub.id&&kindOf(n)!=='AF')) continue;
       const slot=place(45,30); if(!slot) continue;
       push({title:`Entraînement type examen · ${sub.name}`,subjectId:sub.id,notionId:null,method:'Annales',priority:1,kind:'annale'},slot);
       lastAnnale[sub.id]=date;
@@ -364,15 +383,18 @@ function generatePlan(s,opts={}){
         if(w>bestW){bestW=w;best=sub;}
       }
       if(!best) break;
-      const pool=units.filter(u=>u.sub.id===best.id&&u.rem>0).sort((a,b)=>(b.part>0)-(a.part>0)||b.score-a.score);
+      // la catégorie (CM, TD, TP) la moins avancée passe d'abord : les TD et TP ne sont pas repoussés à la fin
+      const share=c=>{ const l=units.filter(u=>u.sub.id===best.id&&kindOf(u.n)===c), t=sum(l,u=>u.total); return t?1-sum(l,u=>u.rem)/t:1; };
+      const shares={CM:share('CM'),TD:share('TD'),TP:share('TP'),AF:share('AF')};
+      const pool=units.filter(u=>u.sub.id===best.id&&u.rem>0).sort((a,b)=>shares[kindOf(a.n)]-shares[kindOf(b.n)]||(b.part>0)-(a.part>0)||b.score-a.score);
       const u=pool[0];
       const want=Math.min(u.rem<=s.settings.blockMax+10?u.rem:s.settings.blockMax, left, Math.max(u.rem,15));
       const slot=place(Math.max(10,want),Math.min(15,want));
       if(!slot) break;
       const method=methodFor(s,u.n,u.part);
-      push({title:`${VERBE[method]} : ${u.title}`,subjectId:best.id,notionId:u.id,chapterId:u.chapterId||null,method,priority:u.score>9||(+u.n.importance>=4)?1:(+u.n.importance<=2?3:2),kind:'learn'},slot);
+      push({title:`${VERBE[method]} : ${kindOf(u.n)==='AF'?u.title:withKind(kindOf(u.n),u.title)}`,subjectId:best.id,notionId:u.id,chapterId:u.chapterId||null,method,priority:u.score>9||(+u.n.importance>=4)?1:(+u.n.importance<=2?3:2),kind:'learn'},slot);
       u.rem=Math.max(0,u.rem-slot.minutes); u.part++; perSub[best.id]=(perSub[best.id]||0)+1;
-      if(u.rem<10){ u.rem=0; addChain({...u.n,step:0,status:'À consolider'},u.sub,addDays(date,s.settings.intervals[0]||1),0,u.title,u.chapterId); }
+      if(u.rem<10){ u.rem=0; if(kindOf(u.n)!=='AF') addChain({...u.n,step:0,status:'À consolider'},u.sub,addDays(date,s.settings.intervals[0]||1),0,u.title,u.chapterId); }
     }
   });
 
@@ -487,6 +509,9 @@ function parseMessage(s,text,ref=today()){
     }
     let m=t.match(/(\d+|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\s+(?:(?:nouveaux?|nouvelles?|autres?)\s+)?(chapitres?|notions?)/);
     if(m){ const count=clamp(NOMBRES[m[1]]||+m[1],1,30); out.push({kind:'items',count,what:m[2].startsWith('chap')?'chapter':'notion',subjectId:sub?.id||'',source:sentence}); continue; }
+    // « 4 TD en bioinformatique » : sans date ni horaire, ce sont des éléments à réviser, pas un événement
+    const tdp=!date&&!times&&t.match(/(\d+|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\s+(?:(?:nouveaux?|autres?)\s+)?(td|tp)s?\b/);
+    if(tdp){ out.push({kind:'items',count:clamp(NOMBRES[tdp[1]]||+tdp[1],1,30),what:tdp[2].toUpperCase(),subjectId:sub?.id||'',source:sentence}); continue; }
     const map=[[/travaill|boulot|job|shift/,'Travail salarié'],[/rendez[- ]?vous|\brdv\b|medecin|dentiste/,'Rendez-vous'],[/\btd\b/,'TD'],[/\btp\b/,'TP'],[/\bcours\b/,'Cours'],[/sortie|\bsors\b|soiree|amis|cinema|resto|anniversaire/,'Sortie entre amis'],[/famille|parents/,'Événement familial'],[/sport|danse|yoga|piscine|salle/,'Sport'],[/train|trajet|transport|avion/,'Transports'],[/vacances/,'Vacances'],[/repos/,'Repos']];
     const type=(map.find(([r])=>r.test(t))||[])[1];
     if(type && (date||times)){
@@ -766,7 +791,7 @@ const minutesOn=d=>sum(S.sessions.filter(x=>x.date===d),x=>x.minutes);
 const tasksOn=d=>S.tasks.filter(t=>t.date===d&&t.status!=='reportée').sort((a,b)=>(a.start||'99').localeCompare(b.start||'99'));
 const STATUT_PCT={'Non commencé':0,'À découvrir':0,'En cours d’apprentissage':.25,'Compris mais non mémorisé':.5,'À consolider':.7,'À revoir':.55,'Maîtrisé':1};
 function progressOf(subjectId){
-  const ns=S.notions.filter(n=>!subjectId||n.subjectId===subjectId); if(!ns.length) return null;
+  const ns=S.notions.filter(n=>(!subjectId||n.subjectId===subjectId)&&kindOf(n)!=='AF'); if(!ns.length) return null;
   return sum(ns,n=>(+n.minutes||45)*STATUT_PCT[n.status])/sum(ns,n=>+n.minutes||45)*100;
 }
 const futureExams=()=>S.subjects.filter(x=>x.examDate&&x.examDate>=today()).sort((a,b)=>a.examDate.localeCompare(b.examDate));
@@ -810,7 +835,7 @@ function viewAccueil(){
 }
 
 /* ----- tâches ----- */
-function finishLearning(n,date){ n.status='Compris mais non mémorisé'; n.progress=0; n.step=0; n.lastReview=date; n.reviewCount=(n.reviewCount||0)+1; n.nextReview=addDays(date,S.settings.intervals[0]||1); }
+function finishLearning(n,date){ if(kindOf(n)==='AF'){ Object.assign(n,{status:'Maîtrisé',progress:100,nextReview:'',lastReview:date}); return; } n.status='Compris mais non mémorisé'; n.progress=0; n.step=0; n.lastReview=date; n.reviewCount=(n.reviewCount||0)+1; n.nextReview=addDays(date,S.settings.intervals[0]||1); }
 function addProgress(n,pct,date){
   if(!n||!(pct>0)) return;
   n.progress=clamp((n.progress||0)+pct,0,100);
@@ -834,7 +859,7 @@ ACT.toggleTask=el=>{
 function taskFields(){ return [
   {n:'title',l:'Tâche précise',req:true,ph:'Ex. : refaire l’exercice 3 sur l’alignement'},
   {n:'subjectId',l:'Matière',t:'select',half:true,o:[['','Personnel / sans matière'],...S.subjects.map(x=>[x.id,x.name])]},
-  {n:'notionId',l:'Notion',t:'select',half:true,o:[['','Aucune'],...S.notions.map(n=>[n.id,`${subName(n.subjectId)} · ${n.title}`])]},
+  {n:'notionId',l:'Notion',t:'select',half:true,o:[['','Aucune'],...S.notions.map(n=>[n.id,`${subName(n.subjectId)} · ${withKind(kindOf(n),n.title)}`])]},
   {n:'method',l:'Type de travail',t:'select',half:true,o:[...METHODES,'Autre']},
   {n:'priority',l:'Priorité',t:'select',half:true,o:Object.entries(PRIOS)},
   {n:'date',l:'Date',t:'date',half:true,req:true},{n:'start',l:'Début suggéré',t:'time',half:true,help:'Vide = créneau libre automatique'},
@@ -928,23 +953,51 @@ function chapterModal(c){
   const isNew=!c.id;
   formModal(isNew?(c.parentId?'Nouveau sous-chapitre':'Nouveau chapitre'):'Modifier le chapitre',[{n:'title',l:'Titre',req:true},{n:'minutes',l:'Temps nécessaire (min)',t:'number',min:0,max:6000,help:'Utilisé par le planning tant que ce chapitre ne contient aucune notion.'},{n:'done',l:'Chapitre déjà travaillé (ne plus planifier)',t:'check'}],c,data=>{
     closeModal(); commit(isNew?'Chapitre ajouté':'Chapitre mis à jour',s=>{ if(isNew) s.chapters.push({id:uid(),subjectId:c.subjectId,parentId:c.parentId||null,...data}); else Object.assign(s.chapters.find(y=>y.id===c.id),data); }); return false;
-  },{extra:isNew?'':btn('Supprimer','delChapter','danger',`data-id="${c.id}"`)});
+  },{extra:isNew?'':`${S.chapters.some(k=>k.parentId===c.id)?'':btn('C’est un TD','chapterTo','ghost',`data-id="${c.id}" data-k="TD"`)+btn('C’est un TP','chapterTo','ghost',`data-id="${c.id}" data-k="TP"`)}${btn('Supprimer','delChapter','danger',`data-id="${c.id}"`)}`});
 }
+/* Les notions du chapitre changent de catégorie ; un chapitre sans notion devient lui-même un TD ou un TP */
+function moveChapterTo(s,id,k){
+  const c=s.chapters.find(x=>x.id===id); if(!c||s.chapters.some(x=>x.parentId===id)) return;
+  const ns=s.notions.filter(n=>n.chapterId===id);
+  if(ns.length) for(const n of ns){ n.kind_cat=k; n.chapterId=''; }
+  else {
+    const nid=uid();
+    s.notions.push({id:nid,title:c.title,kind_cat:k,subjectId:c.subjectId,chapterId:'',status:c.done?'À consolider':'Non commencé',minutes:+c.minutes||MINUTES_DEFAUT[k],difficulty:3,importance:3,understanding:0,memory:0,reviewCount:0,step:0,progress:0});
+    for(const t of s.tasks) if(t.chapterId===id){ t.notionId=nid; t.chapterId=null; }
+    for(const x of s.sessions) if(x.chapterId===id){ x.notionId=nid; }
+  }
+  s.chapters=s.chapters.filter(x=>x.id!==id);
+}
+ACT.chapterTo=el=>{ const {id,k}=el.dataset; closeModal(); commit(`Rangé dans les ${k}`,s=>moveChapterTo(s,id,k)); proposeReplan(`Un élément est maintenant dans les ${k}.`); };
 ACT.addChapter=el=>chapterModal({subjectId:el.dataset.s,parentId:el.dataset.p||null});
 ACT.editChapter=el=>chapterModal(S.chapters.find(c=>c.id===el.dataset.id));
 ACT.delChapter=el=>{ closeModal(); commit('Chapitre supprimé, ses notions sont conservées',s=>{ const ids=[el.dataset.id,...s.chapters.filter(c=>c.parentId===el.dataset.id).map(c=>c.id)]; s.chapters=s.chapters.filter(c=>!ids.includes(c.id)); for(const n of s.notions) if(ids.includes(n.chapterId)) n.chapterId=''; }); };
 ACT.openSub=el=>{ UI.openSub=UI.openSub===el.dataset.id?null:el.dataset.id; render(); };
-const notionLine=n=>`<li>${btn(esc(n.title),'editNotion','link grow',`data-id="${n.id}"`)}<span class="tag s${STATUTS.indexOf(n.status)}">${n.status}</span></li>`;
+function categoryBlock(x,k,ns){
+  if(k==='AF'){
+    const a=ns.filter(n=>kindOf(n)==='AF');
+    return `<section class="cat cat-af"><h3>À faire en autonomie <small>${a.length?`${a.filter(n=>n.status==='Maîtrisé').length}/${a.length} terminé(s)`:''}</small></h3>
+  <p class="muted">Un travail pas encore fait, sans rendu (ex. un TP à préparer seule). Il entre dans ton planning, sans rappels de révision.</p>
+  ${a.length?`<ul class="plain">${a.map(notionLine).join('')}</ul>`:''}
+  <div class="row">${btn('+ Travail à faire','addNotion','sm',`data-s="${x.id}" data-k="AF"`)}${btn('+ Plusieurs','bulkNotions','sm ghost',`data-s="${x.id}" data-k="AF"`)}</div></section>`;
+  }
+  const l=ns.filter(n=>kindOf(n)===k), p=l.length?sum(l,n=>(+n.minutes||45)*STATUT_PCT[n.status])/sum(l,n=>+n.minutes||45)*100:null;
+  return `<section class="cat"><h3>${k==='TD'?'Travaux dirigés (TD)':'Travaux pratiques (TP)'} <small>${l.length?`${l.length} · ${Math.round(p)} %`:''}</small></h3>
+  <p class="muted">${k==='TD'?'Comprendre la correction, puis refaire le TD sans la regarder.':'Revoir la démarche et les résultats, puis savoir les expliquer. Pour un compte rendu, utilise « Travaux à rendre ».'}</p>
+  ${l.length?`<ul class="plain">${l.map(notionLine).join('')}</ul>`:''}
+  <div class="row">${btn('+ '+k,'addNotion','sm',`data-s="${x.id}" data-k="${k}"`)}${btn('+ Plusieurs '+k,'bulkNotions','sm ghost',`data-s="${x.id}" data-k="${k}"`)}</div></section>`;
+}
+const notionLine=n=>`<li>${btn(esc(n.title),'editNotion','link grow',`data-id="${n.id}"`)}<span class="tag s${STATUTS.indexOf(n.status)}">${statusLabel(n)}</span></li>`;
 function viewMatieres(){
   const list=S.subjects.map((x,i)=>{
     const p=progressOf(x.id), open=UI.openSub===x.id, ns=S.notions.filter(n=>n.subjectId===x.id);
-    const chap=(c,sub)=>`<div class="chapter ${sub?'sub':''}"><div class="row">${btn((c.done?'✓ ':'')+esc(c.title),'editChapter','link grow',`data-id="${c.id}"`)}${c.minutes?`<small>${dur(c.minutes)}</small>`:''}${sub?'':btn('+ Sous-chapitre','addChapter','sm ghost',`data-s="${x.id}" data-p="${c.id}"`)}${btn('+ Notion','addNotion','sm',`data-s="${x.id}" data-c="${c.id}"`)}</div><ul class="plain">${ns.filter(n=>n.chapterId===c.id).map(notionLine).join('')}</ul>${S.chapters.filter(k=>k.parentId===c.id).map(k=>chap(k,true)).join('')}</div>`;
+    const chap=(c,sub)=>`<div class="chapter ${sub?'sub':''}"><div class="row">${btn((c.done?'✓ ':'')+esc(c.title),'editChapter','link grow',`data-id="${c.id}"`)}${c.minutes?`<small>${dur(c.minutes)}</small>`:''}${sub?'':btn('+ Sous-chapitre','addChapter','sm ghost',`data-s="${x.id}" data-p="${c.id}"`)}${btn('+ Notion','addNotion','sm',`data-s="${x.id}" data-c="${c.id}"`)}</div><ul class="plain">${ns.filter(n=>n.chapterId===c.id&&kindOf(n)==='CM').map(notionLine).join('')}</ul>${S.chapters.filter(k=>k.parentId===c.id).map(k=>chap(k,true)).join('')}</div>`;
     return `<article class="card subject" style="--c:${esc(x.color)}"><div class="card-h"><h2>${dot(x.color)}${esc(x.name)}</h2><div class="row">${i?btn('↑','moveSubject','sm ghost',`data-id="${x.id}" data-n="-1" aria-label="Monter"`):''}${btn('Modifier','editSubject','sm',`data-id="${x.id}"`)}${btn('Supprimer','delSubject','sm ghost',`data-id="${x.id}"`)}</div></div>
     <div class="chips"><span class="chip">${x.examDate?`Examen le ${fmtDate(x.examDate,{day:'numeric',month:'long',year:'numeric'})}`:'Date d’examen à renseigner'}</span>${x.coef!==''&&x.coef!=null?`<span class="chip">Coef. ${esc(x.coef)}</span>`:''}${x.target!==''&&x.target!=null?`<span class="chip">Objectif ${esc(x.target)}/20</span>`:''}${(x.examTypes||[]).map(e=>`<span class="chip">${esc(e)}</span>`).join('')}</div>
     <p class="muted">Difficulté ${x.difficulty||'–'}/5 · Importance ${x.importance||'–'}/5 · Niveau ${x.level||'–'}/5 · ${x.chapterCount||S.chapters.filter(c=>c.subjectId===x.id&&!c.parentId).length} chapitre(s) · ${x.estHours?`${x.estHours} h estimées`:'durée non estimée'}</p>
-    ${bar(p||0,x.color)}<p><b>${p==null?'—':Math.round(p)+' %'}</b> · ${ns.length} notion(s)</p>
-    ${btn(open?'Masquer le contenu':'Chapitres et notions','openSub','ghost',`data-id="${x.id}" aria-expanded="${open}"`)}
-    ${open?`<div class="tree">${S.chapters.filter(c=>c.subjectId===x.id&&!c.parentId).map(c=>chap(c,false)).join('')}${ns.some(n=>!n.chapterId)?`<div class="chapter"><b>Sans chapitre</b><ul class="plain">${ns.filter(n=>!n.chapterId).map(notionLine).join('')}</ul></div>`:''}<div class="row">${btn('+ Chapitre','addChapter','sm',`data-s="${x.id}"`)}${btn('+ Notion','addNotion','sm',`data-s="${x.id}"`)}${btn('+ Plusieurs notions','bulkNotions','sm ghost',`data-s="${x.id}"`)}</div></div>`:''}</article>`;
+    ${bar(p||0,x.color)}<p><b>${p==null?'—':Math.round(p)+' %'}</b> · ${ns.filter(n=>kindOf(n)==='CM').length} notion(s) de CM · ${ns.filter(n=>kindOf(n)==='TD').length} TD · ${ns.filter(n=>kindOf(n)==='TP').length} TP · ${ns.filter(n=>kindOf(n)==='AF'&&n.status!=='Maîtrisé').length} à faire</p>
+    ${btn(open?'Masquer le contenu':'CM, TD et TP','openSub','ghost',`data-id="${x.id}" aria-expanded="${open}"`)}
+    ${open?`<div class="tree"><section class="cat"><h3>Cours (CM)</h3>${S.chapters.filter(c=>c.subjectId===x.id&&!c.parentId).map(c=>chap(c,false)).join('')}${ns.some(n=>!n.chapterId&&kindOf(n)==='CM')?`<div class="chapter"><b>Sans chapitre</b><ul class="plain">${ns.filter(n=>!n.chapterId&&kindOf(n)==='CM').map(notionLine).join('')}</ul></div>`:''}<div class="row">${btn('+ Chapitre','addChapter','sm',`data-s="${x.id}"`)}${btn('+ Notion','addNotion','sm',`data-s="${x.id}"`)}${btn('+ Plusieurs notions','bulkNotions','sm ghost',`data-s="${x.id}"`)}</div></section>${categoryBlock(x,'TD',ns)}${categoryBlock(x,'TP',ns)}${categoryBlock(x,'AF',ns)}</div>`:''}</article>`;
   }).join('');
   return pageHead('Mes matières','Tes unités d’enseignement, à enrichir au fil du semestre.',btn('+ Matière','addSubject','primary'))+(list?`<div class="stack">${list}</div>`:empty('Ajoute ta première UE. Seul le nom est obligatoire, le reste peut attendre.',btn('+ Ajouter une matière','addSubject','primary')));
 }
@@ -952,6 +1005,7 @@ function viewMatieres(){
 /* ----- notions ----- */
 function notionFields(){ return [
   {n:'title',l:'Intitulé',req:true},
+  {n:'kind_cat',l:'Catégorie',t:'select',o:CATEGORIES,v:'CM'},
   {n:'subjectId',l:'Matière',t:'select',half:true,req:true,o:S.subjects.map(x=>[x.id,x.name])},
   {n:'chapterId',l:'Chapitre',t:'select',half:true,o:[['','Sans chapitre'],...S.chapters.map(c=>[c.id,`${subName(c.subjectId)} · ${c.parentId?'↳ ':''}${c.title}`])]},
   {n:'status',l:'Statut',t:'select',half:true,o:STATUTS},{n:'minutes',l:'Temps nécessaire (min)',t:'number',half:true,min:5,max:3000,v:45,req:true},
@@ -964,9 +1018,12 @@ function notionFields(){ return [
 ];}
 function notionModal(n,isNew){
   if(!S.subjects.length){ toast('Ajoute d’abord une matière.'); return subjectModal(null); }
-  formModal(isNew?'Nouvelle notion':'Modifier la notion',notionFields(),{...n,replan:!!S.planInfo},data=>{
+  if(kindOf(n)==='AF') return todoWorkModal(n,isNew);
+  const cat=kindOf(n), what=cat==='CM'?'notion':cat;
+  formModal(isNew?(cat==='CM'?'Nouvelle notion':'Nouveau '+cat):(cat==='CM'?'Modifier la notion':'Modifier le '+cat),notionFields(),{...n,kind_cat:cat,replan:!!S.planInfo},data=>{
     const replan=data.replan; delete data.replan;
     if(data.status==='À revoir'&&!data.nextReview) data.nextReview=today();
+    if(data.kind_cat==='AF'){ data.nextReview=''; if(!STATUTS_AF.some(x=>x[0]===data.status)) data.status='Non commencé'; }
     const c=S.chapters.find(c=>c.id===data.chapterId); if(c&&c.subjectId!==data.subjectId) data.chapterId='';
     for(const k of ['reviewCount','progress']) data[k]=+data[k]||0;
     closeModal(); commit(isNew?'Notion ajoutée':'Notion mise à jour',s=>{ if(isNew) s.notions.push({id:n.id,step:0,...data}); else { const x=notionOf(s,n.id); if(x.status!==data.status) x.progress=0; Object.assign(x,data); } if(replan) applyPlan(s,generatePlan(s)); },{quiet:false});
@@ -974,26 +1031,54 @@ function notionModal(n,isNew){
     return false;
   },{extra:isNew?'':`${btn('▶ Travailler','startNotion','ghost',`data-id="${n.id}"`)}${btn('Supprimer','delNotion','danger',`data-id="${n.id}"`)}`});
 }
-ACT.addNotion=el=>notionModal({id:uid(),subjectId:el.dataset.s||S.subjects[0]?.id,chapterId:el.dataset.c||'',status:'Non commencé',minutes:45,difficulty:3,importance:3},true);
+function todoWorkModal(n,isNew){
+  const status=n.status==='Maîtrisé'||n.status==='En cours d’apprentissage'?n.status:'Non commencé';
+  formModal(isNew?'Nouveau travail à faire':'Modifier le travail à faire',[
+    {n:'title',l:'Ce que je dois faire',req:true,ph:'Ex. : TP d’alignement de séquences'},
+    {n:'subjectId',l:'Matière',t:'select',half:true,req:true,o:S.subjects.map(x=>[x.id,x.name])},
+    {n:'status',l:'Où j’en suis',t:'select',half:true,o:STATUTS_AF},
+    {n:'minutes',l:'Temps nécessaire (min)',t:'number',half:true,min:5,max:3000,req:true},
+    {n:'progress',l:'Déjà fait (%)',t:'number',half:true,min:0,max:100},
+    {n:'importance',l:'Importance',t:'scale'},
+    {n:'notes',l:'Notes',t:'textarea'},
+    {n:'replan',l:'Intégrer au planning après enregistrement',t:'check'}
+  ],{...n,status,replan:isNew||!!S.planInfo},data=>{
+    const replan=data.replan; delete data.replan; data.progress=data.status==='Maîtrisé'?100:+data.progress||0;
+    if(data.status!=='Maîtrisé'&&data.progress>=100) data.status='Maîtrisé';
+    if(n.status==='Maîtrisé'&&data.status!=='Maîtrisé'&&data.progress>=100){ data.progress=0; }
+    closeModal(); commit(isNew?'Travail ajouté':'Travail mis à jour',s=>{
+      if(isNew) s.notions.push({id:n.id,kind_cat:'AF',chapterId:'',difficulty:3,understanding:0,memory:0,reviewCount:0,step:0,nextReview:'',...data});
+      else Object.assign(notionOf(s,n.id),data,{kind_cat:'AF',nextReview:''});
+      // terminé : les créneaux à venir sont libérés, l'historique reste
+      if(data.status==='Maîtrisé') s.tasks=s.tasks.filter(t=>t.notionId!==n.id||t.date<today()||t.status!=='à faire');
+      if(replan) applyPlan(s,generatePlan(s));
+    });
+    if(replan) toast('Enregistré et planning mis à jour.',true);
+    return false;
+  },{extra:isNew?'':`${btn('▶ Travailler','startNotion','ghost',`data-id="${n.id}"`)}${btn('Supprimer','delNotion','danger',`data-id="${n.id}"`)}`});
+}
+ACT.addNotion=el=>{ const k=el.dataset.k||'CM'; notionModal({id:uid(),kind_cat:k,subjectId:el.dataset.s||S.subjects[0]?.id,chapterId:el.dataset.c||'',status:'Non commencé',minutes:MINUTES_DEFAUT[k],difficulty:3,importance:3},true); };
 ACT.editNotion=el=>{ const n=notionOf(S,el.dataset.id); if(n) notionModal(n,false); };
 ACT.delNotion=el=>{ closeModal(); commit('Notion supprimée',s=>{ s.notions=s.notions.filter(n=>n.id!==el.dataset.id); s.tasks=s.tasks.filter(t=>t.notionId!==el.dataset.id||t.date<today()||t.status!=='à faire'); }); };
 ACT.bulkNotions=el=>{
   if(!S.subjects.length) return toast('Ajoute d’abord une matière.');
-  formModal('Ajouter plusieurs notions',[{n:'subjectId',l:'Matière',t:'select',o:S.subjects.map(x=>[x.id,x.name])},{n:'lines',l:'Une notion par ligne',t:'textarea',rows:8,req:true},{n:'minutes',l:'Temps par notion (min)',t:'number',min:5,max:600,req:true,v:45},{n:'replan',l:'Intégrer au planning',t:'check',v:!!S.planInfo}],{subjectId:el.dataset.s||UI.notionFilter.subject||S.subjects[0].id},v=>{
+  const k=el.dataset.k||'CM';
+  formModal(k==='CM'?'Ajouter plusieurs notions':k==='AF'?'Ajouter plusieurs travaux à faire':`Ajouter plusieurs ${k}`,[{n:'subjectId',l:'Matière',t:'select',o:S.subjects.map(x=>[x.id,x.name])},{n:'kind_cat',l:'Catégorie',t:'select',o:CATEGORIES},{n:'lines',l:'Un élément par ligne',t:'textarea',rows:8,req:true,ph:k==='CM'?'Une notion par ligne':k==='AF'?'Un travail par ligne':`${k} 1\n${k} 2\n${k} 3`},{n:'minutes',l:'Temps par élément (min)',t:'number',min:5,max:600,req:true},{n:'replan',l:'Intégrer au planning',t:'check',v:!!S.planInfo}],{subjectId:el.dataset.s||UI.notionFilter.subject||S.subjects[0].id,kind_cat:k,minutes:MINUTES_DEFAUT[k]},v=>{
     const titles=v.lines.split('\n').map(x=>x.trim()).filter(Boolean);
-    closeModal(); commit(`${titles.length} notion(s) ajoutée(s)`,s=>{ for(const title of titles) s.notions.push({id:uid(),title,subjectId:v.subjectId,chapterId:'',status:'Non commencé',minutes:v.minutes,difficulty:3,importance:3,understanding:0,memory:0,reviewCount:0,step:0,progress:0}); if(v.replan) applyPlan(s,generatePlan(s)); }); return false;
+    closeModal(); commit(`${titles.length} élément(s) ajouté(s)`,s=>{ for(const title of titles) s.notions.push({id:uid(),title,kind_cat:v.kind_cat,subjectId:v.subjectId,chapterId:'',status:'Non commencé',minutes:v.minutes,difficulty:3,importance:3,understanding:0,memory:0,reviewCount:0,step:0,progress:0}); if(v.replan) applyPlan(s,generatePlan(s)); }); return false;
   });
 };
 function notionCards(){
   const f=UI.notionFilter, q=norm(f.q);
-  const list=S.notions.filter(n=>(!f.subject||n.subjectId===f.subject)&&(!f.status||n.status===f.status)&&(!q||norm(n.title+' '+(n.notes||'')).includes(q))).sort((a,b)=>priorityScore(S,b,today())-priorityScore(S,a,today()));
+  const list=S.notions.filter(n=>(!f.cat||kindOf(n)===f.cat)&&(!f.subject||n.subjectId===f.subject)&&(!f.status||n.status===f.status)&&(!q||norm(n.title+' '+(n.notes||'')).includes(q))).sort((a,b)=>priorityScore(S,b,today())-priorityScore(S,a,today()));
   if(!list.length) return empty(S.notions.length?'Aucune notion ne correspond à ces filtres.':'Aucune notion pour l’instant.');
-  return `<div class="grid-cards">${list.map(n=>`<article class="card notion" style="--c:${esc(subColor(n.subjectId))}"><p class="meta">${dot(subColor(n.subjectId))}${esc(subName(n.subjectId))}</p><h3>${esc(n.title)}</h3><p><span class="tag s${STATUTS.indexOf(n.status)}">${n.status}</span></p><p class="muted">${dur(n.minutes)} · difficulté ${n.difficulty||'–'}/5 · importance ${n.importance||'–'}/5<br>Compréhension ${n.understanding??'–'}/5 · mémorisation ${n.memory??'–'}/5<br>${n.reviewCount||0} révision(s)${n.lastReview?` · dernière le ${fmtShort(n.lastReview)}`:''}${n.nextReview?` · rappel le ${fmtShort(n.nextReview)}`:''}</p>${n.difficulties?`<p class="note">${esc(n.difficulties)}</p>`:''}<div class="row">${btn('Modifier','editNotion','sm',`data-id="${n.id}"`)}${btn('▶ Travailler','startNotion','sm ghost',`data-id="${n.id}"`)}</div></article>`).join('')}</div>`;
+  return `<div class="grid-cards">${list.map(n=>kindOf(n)==='AF'?`<article class="card notion" style="--c:${esc(subColor(n.subjectId))}"><p class="meta">${dot(subColor(n.subjectId))}${esc(subName(n.subjectId))} <span class="tag">À faire</span></p><h3>${esc(n.title)}</h3><p><span class="tag">${statusLabel(n)}</span></p><p class="muted">${dur(n.minutes)}${n.progress&&n.status!=='Maîtrisé'?` · ${Math.round(n.progress)} % fait`:''}</p><div class="row">${btn('Modifier','editNotion','sm',`data-id="${n.id}"`)}${n.status==='Maîtrisé'?'':btn('▶ Travailler','startNotion','sm ghost',`data-id="${n.id}"`)}</div></article>`:`<article class="card notion" style="--c:${esc(subColor(n.subjectId))}"><p class="meta">${dot(subColor(n.subjectId))}${esc(subName(n.subjectId))} <span class="tag">${kindOf(n)}</span></p><h3>${esc(n.title)}</h3><p><span class="tag s${STATUTS.indexOf(n.status)}">${n.status}</span></p><p class="muted">${dur(n.minutes)} · difficulté ${n.difficulty||'–'}/5 · importance ${n.importance||'–'}/5<br>Compréhension ${n.understanding??'–'}/5 · mémorisation ${n.memory??'–'}/5<br>${n.reviewCount||0} révision(s)${n.lastReview?` · dernière le ${fmtShort(n.lastReview)}`:''}${n.nextReview?` · rappel le ${fmtShort(n.nextReview)}`:''}</p>${n.difficulties?`<p class="note">${esc(n.difficulties)}</p>`:''}<div class="row">${btn('Modifier','editNotion','sm',`data-id="${n.id}"`)}${btn('▶ Travailler','startNotion','sm ghost',`data-id="${n.id}"`)}</div></article>`).join('')}</div>`;
 }
+ACT.notionCat=el=>{ UI.notionFilter.cat=el.dataset.v; render(); };
 function viewNotions(){
   const f=UI.notionFilter;
-  return pageHead('Mes notions',`${S.notions.length} notion(s), classées par priorité.`,btn('+ Notion','addNotion','primary')+btn('+ Plusieurs','bulkNotions','ghost'))+
-  `<div class="filters"><input type="search" id="nq" placeholder="Rechercher…" value="${esc(f.q)}" data-input="nq" aria-label="Rechercher"><select id="nsub" data-change="nsub" aria-label="Matière">${opt([['','Toutes les matières'],...S.subjects.map(x=>[x.id,x.name])],f.subject)}</select><select id="nstat" data-change="nstat" aria-label="Statut">${opt([['','Tous les statuts'],...STATUTS],f.status)}</select></div><div id="nlist">${notionCards()}</div>`;
+  return pageHead('Notions, TD, TP et à faire',`${S.notions.length} élément(s), classés par priorité.`,btn('+ Notion','addNotion','primary')+btn('+ Plusieurs','bulkNotions','ghost'))+
+  `${tabs([['','Tout'],...CATEGORIES],f.cat||'','notionCat')}<div class="filters"><input type="search" id="nq" placeholder="Rechercher…" value="${esc(f.q)}" data-input="nq" aria-label="Rechercher"><select id="nsub" data-change="nsub" aria-label="Matière">${opt([['','Toutes les matières'],...S.subjects.map(x=>[x.id,x.name])],f.subject)}</select><select id="nstat" data-change="nstat" aria-label="Statut">${opt([['','Tous les statuts'],...STATUTS],f.status)}</select></div><div id="nlist">${notionCards()}</div>`;
 }
 
 /* ===== PLANNING, CALENDRIER, ÉVÉNEMENTS, GÉNÉRATEUR ===== */
@@ -1147,7 +1232,7 @@ function startTimer(pre){
   UI.chrono={...UI.chrono,...pre}; closeModal(); go('chrono');
 }
 ACT.startTask=el=>{ const t=S.tasks.find(x=>x.id===el.dataset.id); startTimer({subjectId:t.subjectId||'',notionId:t.notionId||'',devoirId:t.devoirId||'',taskId:t.id,method:t.method}); };
-ACT.startNotion=el=>{ const n=notionOf(S,el.dataset.id); startTimer({subjectId:n.subjectId,notionId:n.id,devoirId:'',taskId:'',method:'Active recall'}); };
+ACT.startNotion=el=>{ const n=notionOf(S,el.dataset.id); startTimer({subjectId:n.subjectId,notionId:n.id,devoirId:'',taskId:'',method:kindOf(n)==='AF'?'Faire en autonomie':'Active recall'}); };
 ACT.startDevoir=el=>{ const w=devoirOf(S,el.dataset.id); startTimer({subjectId:w.subjectId||'',notionId:'',devoirId:w.id,taskId:'',method:'Travail à rendre'}); };
 function viewChrono(){
   const t=S.timer;
@@ -1159,7 +1244,7 @@ function viewChrono(){
     const p=UI.chrono||(UI.chrono={mode:'p25',w:40,b:8});
     top=card('Nouvelle session',`<div class="fgrid">
     <div>${field({n:'csub',l:'Matière',t:'select',o:[['','Sans matière'],...S.subjects.map(x=>[x.id,x.name])]},{csub:p.subjectId})}</div>
-    <div>${field({n:'cnot',l:'Notion',t:'select',o:[['','Aucune'],...S.notions.filter(n=>!p.subjectId||n.subjectId===p.subjectId).map(n=>[n.id,n.title])]},{cnot:p.notionId})}</div>
+    <div>${field({n:'cnot',l:'Notion, TD ou TP',t:'select',o:[['','Aucune'],...S.notions.filter(n=>!p.subjectId||n.subjectId===p.subjectId).map(n=>[n.id,withKind(kindOf(n),n.title)])]},{cnot:p.notionId})}</div>
     <div>${field({n:'cdev',l:'Travail à rendre',t:'select',o:[['','Aucun'],...S.devoirs.filter(w=>w.status!=='Rendu').map(w=>[w.id,w.title])]},{cdev:p.devoirId})}</div>
     <div>${field({n:'cmet',l:'Méthode',t:'select',o:METHODES},{cmet:p.method||'Active recall'})}</div>
     <div>${field({n:'ctask',l:'Tâche du jour liée',t:'select',o:[['','Aucune'],...tasksOn(today()).filter(t=>t.status!=='faite').map(t=>[t.id,t.title])]},{ctask:p.taskId})}</div></div>
@@ -1198,13 +1283,14 @@ function sessionModal(x,isNew,fromTimer){
   const manual=isNew&&!fromTimer;
   let fields=[
     {n:'date',l:'Date',t:'date',half:true,req:true},{n:'minutes',l:'Temps réellement travaillé (min)',t:'number',half:true,min:1,max:900,req:true},
-    ...(isNew&&!fromTimer?[{n:'subjectId',l:'Matière',t:'select',half:true,o:[['','Sans matière'],...S.subjects.map(s=>[s.id,s.name])]},{n:'notionId',l:'Notion',t:'select',half:true,o:[['','Aucune'],...S.notions.map(n=>[n.id,`${subName(n.subjectId)} · ${n.title}`])]},{n:'devoirId',l:'Travail à rendre',t:'select',o:[['','Aucun'],...S.devoirs.map(w=>[w.id,w.title])]},{n:'method',l:'Méthode',t:'select',o:METHODES}]:[]),
+    ...(isNew&&!fromTimer?[{n:'subjectId',l:'Matière',t:'select',half:true,o:[['','Sans matière'],...S.subjects.map(s=>[s.id,s.name])]},{n:'notionId',l:'Notion',t:'select',half:true,o:[['','Aucune'],...S.notions.map(n=>[n.id,`${subName(n.subjectId)} · ${withKind(kindOf(n),n.title)}`])]},{n:'devoirId',l:'Travail à rendre',t:'select',o:[['','Aucun'],...S.devoirs.map(w=>[w.id,w.title])]},{n:'method',l:'Méthode',t:'select',o:METHODES}]:[]),
     {n:'done',l:'Ce que j’ai accompli',t:'textarea'},
     ...(isNew&&x.notionId!==undefined?[{n:'progress',l:work?`Avancement gagné sur « ${work.title} » (%)`:manual?'Avancement gagné sur la notion ou le travail (%)':'Avancement gagné sur la notion (%)',t:'number',min:0,max:100,help:work?`Actuellement ${devoirPct(work)} %. La quantité accomplie, indépendamment du temps passé.`:'La quantité accomplie, indépendamment du temps passé. Pour une notion, 100 % cumulés la font passer en mémorisation.'}]:[]),
     ...(isNew&&task&&task.status!=='faite'?[{n:'taskStatus',l:`Tâche « ${task.title} »`,t:'select',o:[['à faire','Pas terminée'],['partielle','Partiellement faite'],['faite','Terminée']]}]:[]),
     {n:'concentration',l:'Concentration',t:'scale',max:10},{n:'understanding',l:'Compréhension',t:'scale'},
     {n:'difficulties',l:'Difficultés rencontrées',t:'textarea'},{n:'needReview',l:'Je dois revoir cette notion',t:'check'}
   ];
+  if(kindOf(notionOf(S,x.notionId))==='AF') fields=fields.filter(f=>!['understanding','needReview'].includes(f.n));
   if(work) fields=fields.filter(f=>!['understanding','needReview'].includes(f.n));
   formModal(isNew?(fromTimer?'Fin de session':'Session oubliée'):'Modifier la session',fields,x,v=>{
     if(v.date>today()) return 'La date d’une session ne peut pas être dans le futur.';
@@ -1425,7 +1511,7 @@ function proposalHTML(p,i){
   if(p.kind==='devoir') b=`<h3>Ajouter un travail à rendre</h3><div class="fgrid">${[{n:`p${i}_title`,l:'Intitulé'},{n:`p${i}_type`,l:'Type',t:'select',o:TYPES_DEVOIR},{n:`p${i}_subjectId`,l:'Matière',t:'select',o:[['','Sans matière'],...S.subjects.map(x=>[x.id,x.name])]},{n:`p${i}_date`,l:'Date limite',t:'date'},{n:`p${i}_time`,l:'Heure limite (facultatif)',t:'time'},{n:`p${i}_minutes`,l:'Temps estimé (min), à confirmer',t:'number',min:10,max:6000}].map(f=>`<div>${field(f,{[f.n]:f.n.endsWith('_minutes')?120:p[f.n.split('_')[1]]})}</div>`).join('')}</div>`;
   if(p.kind==='light') b=`<h3>Alléger une journée</h3><p>${fmtDate(p.date)} : capacité de révision réduite de moitié. Prends soin de toi.</p>`;
   if(p.kind==='weak') b=`<h3>Marquer comme « À revoir »</h3><div class="fgrid"><div>${field({n:`p${i}_target`,l:'Élément concerné',t:'select',o:[...p.candidates.map(c=>[`${c.type}:${c.id}`,`${c.type==='chapter'?'Chapitre':'Notion'} : ${c.title}`]),['new','Créer une nouvelle notion']]},{[`p${i}_target`]:p.target})}</div><div>${field({n:`p${i}_subjectId`,l:'Matière (si nouvelle notion)',t:'select',o:subs},{[`p${i}_subjectId`]:p.subjectId})}</div></div>${field({n:`p${i}_topic`,l:'Intitulé (si nouvelle notion)'},{[`p${i}_topic`]:p.topic})}`;
-  if(p.kind==='items') b=`<h3>Ajouter ${p.count} ${p.what==='chapter'?'chapitre(s)':'notion(s)'}</h3><div class="fgrid"><div>${field({n:`p${i}_subjectId`,l:'Matière',t:'select',o:subs},{[`p${i}_subjectId`]:p.subjectId})}</div><div>${field({n:`p${i}_minutes`,l:'Temps par élément (min), à confirmer',t:'number',min:5,max:3000},{[`p${i}_minutes`]:p.what==='chapter'?120:45})}</div></div>${field({n:`p${i}_titles`,l:'Titres, un par ligne (à remplacer par les vrais)',t:'textarea',rows:Math.min(p.count,6)},{[`p${i}_titles`]:Array.from({length:p.count},(_,k)=>`${p.what==='chapter'?'Chapitre':'Notion'} à nommer ${k+1}`).join('\n')})}`;
+  if(p.kind==='items') b=`<h3>Ajouter ${p.count} ${p.what==='chapter'?'chapitre(s)':p.what==='notion'?'notion(s)':p.what}</h3><div class="fgrid"><div>${field({n:`p${i}_subjectId`,l:'Matière',t:'select',o:subs},{[`p${i}_subjectId`]:p.subjectId})}</div><div>${field({n:`p${i}_minutes`,l:'Temps par élément (min), à confirmer',t:'number',min:5,max:3000},{[`p${i}_minutes`]:p.what==='chapter'?120:MINUTES_DEFAUT[p.what]||45})}</div></div>${field({n:`p${i}_titles`,l:'Titres, un par ligne (à remplacer par les vrais)',t:'textarea',rows:Math.min(p.count,6)},{[`p${i}_titles`]:Array.from({length:p.count},(_,k)=>MINUTES_DEFAUT[p.what]?`${p.what} à nommer ${k+1}`:`${p.what==='chapter'?'Chapitre':'Notion'} à nommer ${k+1}`).join('\n')})}`;
   if(p.kind==='unknown') return card('',`${src}<p class="note">${p.why}</p><div class="row">${btn('Formulaire événement','addEvent','sm ghost')}${btn('Formulaire notion','addNotion','sm ghost')}</div>`);
   return card('',src+b+on);
 }
@@ -1459,7 +1545,7 @@ ACT.applyProposals=()=>{
       if(p.kind==='exam') subjectOf(s,p.subjectId).examDate=p.date;
       if(p.kind==='devoir') s.devoirs.push({id:uid(),title:p.title,type:p.type,subjectId:p.subjectId||'',due:p.date,dueTime:p.time||'',minutes:+p.minutes,status:'À faire',progress:0,importance:3,steps:[]});
       if(p.kind==='light') s.adjust[p.date]={factor:p.factor,reason:'fatigue'};
-      if(p.kind==='items') for(const title of p.titles.split('\n').map(t=>t.trim()).filter(Boolean)){ if(p.what==='chapter') s.chapters.push({id:uid(),subjectId:p.subjectId,parentId:null,title,minutes:+p.minutes||0}); else mk(title,p.subjectId,{minutes:+p.minutes||45}); }
+      if(p.kind==='items') for(const title of p.titles.split('\n').map(t=>t.trim()).filter(Boolean)){ if(p.what==='chapter') s.chapters.push({id:uid(),subjectId:p.subjectId,parentId:null,title,minutes:+p.minutes||0}); else mk(title,p.subjectId,{minutes:+p.minutes||45,...(MINUTES_DEFAUT[p.what]?{kind_cat:p.what}:{})}); }
       if(p.kind==='weak'){
         const weak=n=>Object.assign(n,{status:'À revoir',understanding:1,progress:0,step:0,nextReview:addDays(today(),1)});
         if(p.target==='new') mk(p.topic||'Notion à revoir',p.subjectId,{status:'À revoir',understanding:1,nextReview:addDays(today(),1)});
@@ -1654,7 +1740,7 @@ const hoursFields=()=>[{n:'wake',l:'Réveil',t:'time',half:true},{n:'sleep',l:'C
   {n:'lightDay',l:'Journée allégée',t:'select',o:[['','Aucune'],...[1,2,3,4,5,6,0].map(i=>[i,JOURS[i]])]}];
 const prefFields=()=>[{n:'rhythm',l:'Rythme',t:'select',o:Object.entries(RYTHMES).map(([k,v])=>[k,v.label])},{n:'blockMax',l:'Durée maximale d’un bloc (min)',t:'number',half:true,min:15,max:120},{n:'breakMin',l:'Pause entre deux blocs (min)',t:'number',half:true,min:0,max:60},
   {n:'bufferDays',l:'Marge avant examen sans nouvelle notion (jours)',t:'number',half:true,min:0,max:21},{n:'intervalsText',l:'Rappels espacés (jours)',half:true,help:'Jours après l’apprentissage, ex. : 1, 3, 7, 14, 30'},
-  {n:'methods',l:'Méthodes actives préférées',t:'multi',o:METHODES.filter(m=>!['Lecture et compréhension','Travail à rendre'].includes(m))},{n:'contraintes',l:'Mes contraintes personnelles (mémo)',t:'textarea',help:'Pour qu’une contrainte bloque des créneaux, ajoute-la comme événement.'},{n:'rewards',l:'Afficher les récompenses et célébrations',t:'check'}];
+  {n:'methods',l:'Méthodes actives préférées',t:'multi',o:METHODES.filter(m=>m!=='Lecture et compréhension'&&!METHODES_CATEGORIE.includes(m))},{n:'contraintes',l:'Mes contraintes personnelles (mémo)',t:'textarea',help:'Pour qu’une contrainte bloque des créneaux, ajoute-la comme événement.'},{n:'rewards',l:'Afficher les récompenses et célébrations',t:'check'}];
 function settingsValues(){ const s=S.settings,w=s.windows,e=s.weekendWindows; return {...s,w1:w[0]?.start,w2:w[0]?.end,w3:w[1]?.start,w4:w[1]?.end,w5:w[2]?.start,w6:w[2]?.end,e1:e[0]?.start,e2:e[0]?.end,e3:e[1]?.start,e4:e[1]?.end,maxHours:s.maxPerDay/60,workDayPct:Math.round(s.workDayFactor*100),intervalsText:s.intervals.join(', ')}; }
 function applySettings(v){
   const pairs=(keys)=>{const out=[];for(const [a,b] of keys){ if(v[a]&&v[b]){ if(v[b]<=v[a]) throw new Error('Une plage horaire finit avant de commencer.'); out.push({start:v[a],end:v[b]}); } else if(v[a]||v[b]) throw new Error('Une plage horaire est incomplète.'); } return out;};
@@ -1679,7 +1765,7 @@ function viewParametres(){
   card('Mes données',`<p>Stockage actuel : <b>${mode}</b>. Dernier export : ${S.lastExport?fmtDate(S.lastExport):'jamais'}.</p><p class="muted">Le navigateur peut effacer un stockage local (effacement des données, appareil perdu, longue inactivité dans Safari). Exporte une sauvegarde chaque semaine.</p><div class="row">${btn('Exporter (JSON)','exportJSON','primary')}<label class="btn" for="importFile">Importer une sauvegarde</label><input type="file" id="importFile" accept=".json,application/json" data-change="importFile" class="sr">${btn('Coller une sauvegarde','pasteImport','ghost')}${btn('Restaurer une copie','restoreList','ghost')}</div><div class="row">${btn('Statistiques (CSV)','exportCSV','ghost')}${btn('Planning (PDF)','exportPDF','ghost')}${btn('Planning imprimable','exportPrint','ghost')}${btn('Agenda (ICS)','exportICS','ghost')}</div>`,{cls:'sage'})+
   card('Entre mon iPhone et mon iPad',sync,{cls:'lilac'})+
   settingsForm('sf1','Mon profil',profileFields())+settingsForm('sf2','Horaires et disponibilités',hoursFields())+settingsForm('sf3','Préférences de révision',prefFields())+
-  card('Confidentialité et limites',`<ul><li>Aucun traceur, aucune publicité, aucun envoi à une IA.</li><li>Tes données ne sont pas chiffrées sur l’appareil : protège-le par un code. Le fichier exporté est lisible par quiconque l’ouvre.</li><li>Pas de notifications ni d’alarme en arrière-plan.</li><li>L’assistant fonctionne par règles.</li></ul><div class="row">${btn('Effacer toutes mes données','wipe','danger')}</div><p class="muted">Version 1.1 · format de données ${SCHEMA}</p>`);
+  card('Confidentialité et limites',`<ul><li>Aucun traceur, aucune publicité, aucun envoi à une IA.</li><li>Tes données ne sont pas chiffrées sur l’appareil : protège-le par un code. Le fichier exporté est lisible par quiconque l’ouvre.</li><li>Pas de notifications ni d’alarme en arrière-plan.</li><li>L’assistant fonctionne par règles.</li></ul><div class="row">${btn('Effacer toutes mes données','wipe','danger')}</div><p class="muted">Version 1.3 · format de données ${SCHEMA}</p>`);
 }
 
 /* ----- configuration guidée ----- */
@@ -1704,7 +1790,7 @@ ACT.onbSkip=onbAdvance; ACT.onbBack=()=>{UI.onb--;render();}; ACT.onbDone=onbFin
 ACT.restartOnb=()=>{S.settings.onboarded=false;UI.onb=0;persist();render();scrollTo(0,0);};
 
 /* ----- navigation ----- */
-const VIEWS={accueil:['Accueil','home',viewAccueil],planning:['Mon planning','cal',viewPlanning],matieres:['Mes matières','book',viewMatieres],notions:['Mes notions','leaf',viewNotions],todo:['To-do list','list',viewTodo],devoirs:['Travaux à rendre','file',viewDevoirs],chrono:['Chronomètre','clock',viewChrono],humeur:['Mood tracker','heart',viewHumeur],journal:['Journal personnel','pen',viewJournal],bilan:['Bilan du jour','moon',viewBilan],stats:['Statistiques','chart',viewStats],assistant:['Assistant','spark',viewAssistant],recompenses:['Récompenses','star',viewRecompenses],parametres:['Paramètres','gear',viewParametres]};
+const VIEWS={accueil:['Accueil','home',viewAccueil],planning:['Mon planning','cal',viewPlanning],matieres:['Mes matières','book',viewMatieres],notions:['Notions, TD, TP','leaf',viewNotions],todo:['To-do list','list',viewTodo],devoirs:['Travaux à rendre','file',viewDevoirs],chrono:['Chronomètre','clock',viewChrono],humeur:['Mood tracker','heart',viewHumeur],journal:['Journal personnel','pen',viewJournal],bilan:['Bilan du jour','moon',viewBilan],stats:['Statistiques','chart',viewStats],assistant:['Assistant','spark',viewAssistant],recompenses:['Récompenses','star',viewRecompenses],parametres:['Paramètres','gear',viewParametres]};
 let VIEW='accueil';
 const currentView=()=>VIEW;
 function go(v){ closeModal(); VIEW=VIEWS[v]?v:'accueil'; try{ if(location.hash.slice(1)!==VIEW) history.replaceState(null,'','#'+VIEW); }catch(_){} render(); scrollTo(0,0); }
