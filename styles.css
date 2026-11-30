@@ -162,3 +162,6 @@ body.onboarding #side,body.onboarding #bottom{display:none}body.onboarding .shel
 #print{display:none}
 @media print{.shell,#modal,#toast,#bottom{display:none!important}#print{display:block;font-size:11px;white-space:pre-wrap}.pb{font-weight:700}body{background:#fff}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.cat{margin-top:14px;padding:12px;border:1px solid var(--ligne);border-radius:16px}
+.cat h3{margin:0 0 6px}.cat h3 small{font-weight:400;opacity:.75}
